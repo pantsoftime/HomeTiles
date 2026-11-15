@@ -101,8 +101,9 @@ inline void invalidateVisible() {
   if (obj && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(obj);
 }
 
-// Every loop pass, awake and asleep (HomeTiles.ino, after the idle timer, on
-// the loop task that also runs LVGL): the dot on a sleeping display.
+// Every loop pass, awake and asleep (HomeTiles.ino through
+// listening_wake_service_fork.h, after the idle timer, on the loop task that
+// also runs LVGL): the dot on a sleeping display.
 inline void serviceSleepingDisplay() {
   if (!speaker::supported()) return;
   static bool held = false;

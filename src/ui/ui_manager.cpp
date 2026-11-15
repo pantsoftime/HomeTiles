@@ -31,6 +31,7 @@
 #include "src/ui/popups/popup_layout.h"
 #include "src/ui/shared/camera_indicator.h"
 #include "src/ui/shared/listening_dot_fork.h"  // FORK
+#include "src/ui/shared/listening_wake_service_fork.h"  // FORK
 #include "src/ui/popups/popup_shell.h"
 #include "src/ui/popups/popup_first_frame.h"
 #include "src/ui/tabs/settings/settings_screen.h"
@@ -172,6 +173,9 @@ void UIManager::buildUI(scene_publish_cb_t scene_cb, hotspot_start_cb_t hotspot_
 
   Serial.println("[UI] UI built");
 }
+
+// FORK: the loop's entry to the listening dot on a sleeping display.
+void listening_dot_service_sleeping_display() { listening_dot::serviceSleepingDisplay(); }
 
 // Keep popup bodies resident; the shared shell presents before content work.
 void UIManager::preloadPopups() {

@@ -37,8 +37,15 @@ assert.doesNotMatch(manager, /displayFillScreen\(0x0000\);/);
 // --- Sleeping display: wiring ----------------------------------------------
 const sketch = read('HomeTiles.ino');
 assert.match(sketch,
-  /powerManager\.update\(displayManager\.getLastActivityTime\(\)\);\n\s*\/\/[^\n]*\n\s*listening_dot::serviceSleepingDisplay\(\);[\s\S]*?\/\/ --- SLEEP ---/,
+  /powerManager\.update\(displayManager\.getLastActivityTime\(\)\);\n\s*\/\/[^\n]*\n\s*listening_dot_service_sleeping_display\(\);[\s\S]*?\/\/ --- SLEEP ---/,
   'serviced every loop pass after the idle timer and before the sleep branch');
+// The sketch is compiled from a copy: including the dot header there brings
+// speaker.h in twice (two files to #pragma once). It goes through ui_manager.cpp.
+assert.doesNotMatch(sketch, /listening_dot_fork\.h/);
+assert.match(sketch, /#include "src\/ui\/shared\/listening_wake_service_fork\.h"/);
+assert.match(manager,
+  /void listening_dot_service_sleeping_display\(\) \{ listening_dot::serviceSleepingDisplay\(\); \}/);
+assert.doesNotMatch(read('src/ui/shared/listening_wake_service_fork.h'), /#include/);
 const service = dot.slice(dot.indexOf('inline void serviceSleepingDisplay()'), dot.indexOf('// Starts the poll timer'));
 assert.ok(service.length > 0, 'serviceSleepingDisplay must exist');
 assert.match(service,

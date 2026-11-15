@@ -53,7 +53,7 @@
 #include "src/video/local_camera/local_camera.h"
 #include "src/video/camera_transport.h"
 #include "src/audio/speaker.h"
-#include "src/ui/shared/listening_dot_fork.h"  // FORK
+#include "src/ui/shared/listening_wake_service_fork.h"  // FORK
 #include "src/network/secure/command_channel.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/config/new_panel_tiles.h"
@@ -1395,7 +1395,7 @@ void loop() {
   if (first_run) Serial.println("[Loop] powerManager.update()...");
   powerManager.update(displayManager.getLastActivityTime());
   // FORK: a capture on a sleeping display wakes it for the listening dot.
-  listening_dot::serviceSleepingDisplay();
+  listening_dot_service_sleeping_display();
 
   if (first_run) Serial.println("[Loop] After powerManager.update()!");
 
