@@ -12,14 +12,20 @@
 // the nearest point of the tile's corner arc, its radius a bit over half the
 // free distance, so it never touches the tile or the screen edge.
 // Polls like camera_indicator.h. Header-only; ui_manager.cpp starts it.
+// On a sleeping display (backlight off, LVGL stopped) the capture wakes the
+// display behind a black cover with only the dot and puts it back to sleep
+// afterwards: serviceSleepingDisplay(), listening_wake_fork.h.
 
 #include <lvgl.h>
 
 #include "src/audio/speaker.h"
+#include "src/core/display/display_manager.h"
+#include "src/core/power/power_manager.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/runtime/tile_renderer_fonts.h"
 #include "src/ui/shared/ui_surface_style.h"
 #include "src/ui/shared/listening_dot_place_fork.h"
+#include "src/ui/shared/listening_wake_fork.h"
 
 namespace listening_dot {
 namespace detail {
@@ -58,6 +64,34 @@ inline void show(bool shown) {
 
 inline void poll(lv_timer_t*) { show(speaker::assistCapturing()); }
 
+inline lv_obj_t*& cover() {
+  static lv_obj_t* instance = nullptr;
+  return instance;
+}
+
+// Black over everything while the display is awake only for the dot. It lies
+// lowest on the system layer, under the dot, and takes the touches, so the
+// touch that wakes the panel for real never reaches a tile.
+inline void showCover(bool shown) {
+  lv_obj_t*& obj = cover();
+  if (!shown) {
+    if (obj && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+  if (!obj) {
+    obj = lv_obj_create(lv_layer_sys());
+    lv_obj_remove_style_all(obj);
+    lv_obj_set_size(obj, lv_pct(100), lv_pct(100));
+    lv_obj_set_style_bg_color(obj, lv_color_black(), 0);
+    lv_obj_set_style_bg_opa(obj, LV_OPA_COVER, 0);
+    lv_obj_remove_flag(obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(obj, static_cast<lv_obj_flag_t>(LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_IGNORE_LAYOUT |
+                                                     LV_OBJ_FLAG_HIDDEN));
+  }
+  lv_obj_move_to_index(obj, 0);
+  lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
+}
+
 }  // namespace detail
 
 // The Settings switch clears the framebuffer and redraws only what it
@@ -65,6 +99,39 @@ inline void poll(lv_timer_t*) { show(speaker::assistCapturing()); }
 inline void invalidateVisible() {
   lv_obj_t* obj = detail::dot();
   if (obj && !lv_obj_has_flag(obj, LV_OBJ_FLAG_HIDDEN)) lv_obj_invalidate(obj);
+}
+
+// Every loop pass, awake and asleep (HomeTiles.ino, after the idle timer, on
+// the loop task that also runs LVGL): the dot on a sleeping display.
+inline void serviceSleepingDisplay() {
+  if (!speaker::supported()) return;
+  static bool held = false;
+  static uint32_t activity_mark = 0;
+  const bool taken_over = held && displayManager.getLastActivityTime() != activity_mark;
+  const listening_wake::Step action =
+      listening_wake::step(speaker::assistCapturing(), powerManager.isInSleep(), taken_over, &held);
+  if (action.wake) {
+    // Both exist before the wake draws its first frame: the UI never shows.
+    detail::showCover(true);
+    detail::show(true);
+    powerManager.wakeFromDisplaySleep("listening");
+    Serial.println("[Listening] Display woken for the dot");
+  }
+  if (action.keep_awake) displayManager.resetActivityTimer();
+  if (action.wake || action.keep_awake) activity_mark = displayManager.getLastActivityTime();
+  if (action.release) {
+    // Before the sleep stops LVGL: nothing is drawn between the two.
+    detail::showCover(false);
+    if (action.sleep) {
+      detail::show(false);
+      powerManager.enterDisplaySleep();
+    } else {
+      // A real wake: the touch that caused it is not a tap on the UI.
+      displayManager.armWakeTouchGuard();
+    }
+    Serial.println(action.sleep ? "[Listening] Display asleep again after the capture"
+                                : "[Listening] Display left to its own wake or sleep");
+  }
 }
 
 // Starts the poll timer on panels with a microphone. LVGL task only.

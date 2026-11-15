@@ -5,6 +5,10 @@
 // of both screen edges for every grid margin and tile radius in range.
 // User 2026-10-24: "when the panel is listening can you add a dot in the upper
 // left corner ... between the rounded rectangle tile and the corner".
+// On a sleeping display (user 2026-11-15: it slept, showed nothing, the wake
+// word was said twice) the capture wakes the display behind a black cover
+// with only the dot and puts it back to sleep afterwards
+// (listening_wake_fork.h, listening_dot::serviceSleepingDisplay()).
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
 import fs from 'node:fs';
@@ -30,6 +34,30 @@ assert.match(manager, /listening_dot::init\(\);\s*\/\/[^\n]*\n\s*camera_indicato
 // no own invalidation there (nor does camera_indicator).
 assert.doesNotMatch(manager, /displayFillScreen\(0x0000\);/);
 
+// --- Sleeping display: wiring ----------------------------------------------
+const sketch = read('HomeTiles.ino');
+assert.match(sketch,
+  /powerManager\.update\(displayManager\.getLastActivityTime\(\)\);\n\s*\/\/[^\n]*\n\s*listening_dot::serviceSleepingDisplay\(\);[\s\S]*?\/\/ --- SLEEP ---/,
+  'serviced every loop pass after the idle timer and before the sleep branch');
+const service = dot.slice(dot.indexOf('inline void serviceSleepingDisplay()'), dot.indexOf('// Starts the poll timer'));
+assert.ok(service.length > 0, 'serviceSleepingDisplay must exist');
+assert.match(service,
+  /listening_wake::step\(speaker::assistCapturing\(\), powerManager\.isInSleep\(\), taken_over, &held\)/);
+assert.match(service, /held && displayManager\.getLastActivityTime\(\) != activity_mark/,
+  'a touch or command since the wake hands the display over');
+const wakeAt = service.indexOf('powerManager.wakeFromDisplaySleep("listening");');
+assert.ok(wakeAt > service.indexOf('detail::showCover(true);') && wakeAt > service.indexOf('detail::show(true);'),
+  'the cover and the dot exist before the wake draws its first frame');
+const sleepAt = service.indexOf('powerManager.enterDisplaySleep();');
+assert.ok(sleepAt > service.indexOf('detail::showCover(false);'),
+  'the cover goes before the sleep stops LVGL');
+assert.match(service, /displayManager\.armWakeTouchGuard\(\);/, 'the touch that wakes for real is not a tap');
+const cover = dot.slice(dot.indexOf('inline void showCover(bool shown)'), dot.indexOf('}  // namespace detail'));
+assert.match(cover, /obj = lv_obj_create\(lv_layer_sys\(\)\);/);
+assert.match(cover, /lv_obj_set_style_bg_color\(obj, lv_color_black\(\), 0\);/);
+assert.match(cover, /LV_OBJ_FLAG_CLICKABLE/, 'the cover takes the touches');
+assert.match(cover, /lv_obj_move_to_index\(obj, 0\);/, 'under the dot');
+
 // --- Geometry ------------------------------------------------------------
 function findCompiler(candidates) {
   for (const candidate of candidates.filter(Boolean)) {
@@ -47,8 +75,41 @@ const program = `#include <cassert>
 #include <cmath>
 #include <cstdio>
 #include "src/ui/shared/listening_dot_place_fork.h"
+#include "src/ui/shared/listening_wake_fork.h"
 using namespace listening_dot_place;
+static bool same(const listening_wake::Step& s, bool wake, bool keep, bool sleep, bool release) {
+  return s.wake == wake && s.keep_awake == keep && s.sleep == sleep && s.release == release;
+}
+static void sleeping_display() {
+  using listening_wake::step;
+  bool held = false;
+  // Awake or idle: nothing to do, whatever the capture does.
+  assert(same(step(false, false, false, &held), false, false, false, false) && !held);
+  assert(same(step(true, false, false, &held), false, false, false, false) && !held);
+  assert(same(step(false, true, false, &held), false, false, false, false) && !held);
+  // A capture on a sleeping display wakes it once and keeps it awake.
+  assert(same(step(true, true, false, &held), true, false, false, false) && held);
+  assert(same(step(true, false, false, &held), false, true, false, false) && held);
+  assert(same(step(true, false, false, &held), false, true, false, false) && held);
+  // The capture ends: asleep again, the cover goes.
+  assert(same(step(false, false, false, &held), false, false, true, true) && !held);
+  assert(same(step(false, true, false, &held), false, false, false, false) && !held);
+  // A touch or a command during the capture is a real wake: no sleep.
+  assert(same(step(true, true, false, &held), true, false, false, false) && held);
+  assert(same(step(true, false, true, &held), false, false, false, true) && !held);
+  assert(same(step(false, false, false, &held), false, false, false, false) && !held);
+  // Taken over in the very pass the capture ends: still no sleep.
+  assert(same(step(true, true, false, &held), true, false, false, false) && held);
+  assert(same(step(false, false, true, &held), false, false, false, true) && !held);
+  // Put to sleep by someone else during the capture: the cover goes, and the
+  // capture that still runs wakes the display for the dot again.
+  assert(same(step(true, true, false, &held), true, false, false, false) && held);
+  assert(same(step(true, true, false, &held), false, false, false, true) && !held);
+  assert(same(step(true, true, false, &held), true, false, false, false) && held);
+  assert(same(step(false, false, false, &held), false, false, true, true) && !held);
+}
 int main() {
+  sleeping_display();
   // Tab5: margin 18/16 px, outer radius ~36 px -> a dot of about 14 px.
   const Place tab5 = place(18, 16, 36);
   assert(tab5.radius >= 6 && tab5.radius <= 8);
