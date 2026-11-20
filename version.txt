@@ -24,4 +24,5 @@
 // v0.9.72 = upstream v0.9.7 + the patch digit ({0,9,72}); .72 adds the Energy tile today-total fix.
 // v0.9.73 = .72 plus: the day total no longer overwrites a real entity's cached state; screensaver Energy tiles take the day total.
 // v0.9.74 = .73 plus: a capture on a sleeping display wakes it behind a black cover for the listening dot, then it sleeps again.
-#define FW_VERSION "v0.9.74"
+// v0.9.81 = upstream v0.9.8 + the patch digit ({0,9,81}).
+#define FW_VERSION "v0.9.81"
