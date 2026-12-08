@@ -814,9 +814,10 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
     // tile uses for popup-vs-toggle. The target is a plain folder id, so it is
     // passed by value rather than through the popup's event data.
     if (tile.sensor_navigate_target != 0) {
+      // With the popup on Never (v0.9.9) the tap is free: it navigates.
       const lv_event_code_t nav_event =
-          (popup_event == LV_EVENT_SHORT_CLICKED) ? LV_EVENT_LONG_PRESSED
-                                                  : LV_EVENT_SHORT_CLICKED;
+          (popup_mode == TILE_POPUP_OPEN_SHORT_PRESS) ? LV_EVENT_LONG_PRESSED
+                                                      : LV_EVENT_SHORT_CLICKED;
       lv_obj_add_event_cb(
           card,
           [](lv_event_t* e) {

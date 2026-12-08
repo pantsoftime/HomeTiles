@@ -278,4 +278,16 @@ assert.ok(applyLayout.indexOf('tile.sensor_display_mode >= 2) return;') >= 0 &&
 assert.match(read('src/types/sensor/renderer.h'),
   /return !sensor_value_font_is_mono\(tile\.sensor_value_font\);/);
 
+// Navigation on the gesture the popup does not use. Upstream v0.9.9 scoped
+// popup_event inside the new "Never" branch (#158): the fork's choice reads the
+// mode itself, and with Never the tap navigates.
+{
+  const sensorRenderer = read('src/types/sensor/renderer.cpp');
+  assert.match(sensorRenderer,
+    /const lv_event_code_t nav_event =\s*\(popup_mode == TILE_POPUP_OPEN_SHORT_PRESS\) \? LV_EVENT_LONG_PRESSED\s*: LV_EVENT_SHORT_CLICKED;/);
+  const navBlock = sensorRenderer.slice(sensorRenderer.indexOf('if (tile.sensor_navigate_target != 0) {'));
+  assert.doesNotMatch(navBlock.slice(0, navBlock.indexOf('nav_event,') > 0 ? navBlock.indexOf('nav_event,') : 1500),
+    /popup_event/, 'popup_event is out of scope there');
+}
+
 console.log('Compact-tile fork integration regressions passed.');
