@@ -3570,7 +3570,11 @@ uint16_t imageHeight() {
 
 bool indicatorActive() {
   if (g_sensor_capturing.load()) return true;
-  return static_cast<int32_t>(g_indicator_hold_until_ms.load() - millis()) > 0;
+  // FORK: upstream's signed difference lay ahead from 2^31 ms of uptime (24.9
+  // days) with no capture since boot: the "Camera active" pill showed with the
+  // camera off and a tap could not end it (user 2026-11-25, play room panel).
+  // The hold counts like upstream's other windows since v0.9.9 (time_window.h).
+  return time_window::active(g_indicator_hold_until_ms.load(), millis(), kIndicatorHoldMs);
 }
 
 bool paused() { return kSupported && g_paused.load(); }
