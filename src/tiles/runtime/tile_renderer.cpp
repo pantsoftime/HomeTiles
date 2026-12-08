@@ -2,6 +2,7 @@
 #include "src/types/media/artwork_scale.h"
 #include "src/types/media/artwork_payload.h"
 #include "src/types/media/content_layout.h"
+#include "src/types/media/controls.h"
 #include "src/types/media/update_schedule.h"
 #include "src/types/media/update_service.h"
 #include "src/types/media/media_position.h"
@@ -622,23 +623,9 @@ static const lv_font_t* get_sensor_value_font(const Tile& tile) {
   }
 }
 
-static bool apply_decimals(String& value, uint8_t decimals) {
-  const char* language = configManager.getConfig().language;
-  if (decimals == 0xFF) {
-    String localized = i18n::localize_numeric_text(language, value);
-    const bool changed = localized != value;
-    value = localized;
-    return changed;
-  }
-  String normalized = value;
-  normalized.replace(",", ".");
-  char* end = nullptr;
-  float f = strtof(normalized.c_str(), &end);
-  if (!end || end == normalized.c_str()) return false;  // Not a number.
-  if (isnan(f) || isinf(f)) return false;
-  uint8_t d = decimals > 6 ? 6 : decimals;
-  value = i18n::format_number(language, f, d);
-  return true;
+// A text such as "35:15" stays as it is (#165).
+static void apply_decimals(String& value, uint8_t decimals) {
+  value = i18n::format_decimals(configManager.getConfig().language, value, decimals);
 }
 
 static bool parse_sensor_number(const String& value, float& out) {
@@ -3221,6 +3208,9 @@ static void update_media_popup_from_widgets(GridType grid_type,
   // it let the next "From cover" retint recolor whatever popup was open, such
   // as Settings after a language save (V2, 2026-10-03).
   if (!media_popup_showing(tile.sensor_entity)) return;
+  // Another tile of the same player keeps out: only the opener's title,
+  // layout and color (media_popup_opened_from).
+  if (!media_popup_opened_from(grid_type, grid_index)) return;
 
   MediaPopupInit init;
   init.entity_id = tile.sensor_entity;
@@ -3877,8 +3867,10 @@ static lv_image_dsc_t* download_media_cover_jpeg(const String& url, bool* deferr
 
   NetworkClient* stream = http.getStreamPtr();
   size_t total = 0;
+  // The end moves with every chunk read. Compared by signed difference, so
+  // the loop also waits when millis() wraps before the end.
   uint32_t deadline = millis() + 2200;
-  while (http.connected() && millis() < deadline) {
+  while (http.connected() && static_cast<int32_t>(millis() - deadline) < 0) {
     if (webAdminRecentlyActive(1000)) {
       if (deferred) *deferred = true;
       free(data);
@@ -4663,6 +4655,24 @@ void update_media_tile_state(GridType grid_type, uint8_t grid_index, const char*
     if (!button || lv_obj_has_state(button, LV_STATE_DISABLED) == !widgets.available) continue;
     if (widgets.available) lv_obj_remove_state(button, LV_STATE_DISABLED);
     else lv_obj_add_state(button, LV_STATE_DISABLED);
+  }
+  // The buttons the player offers in its state, like Home Assistant's media
+  // card and the popup (media_controls::shown; user 2026-12-03: an idle
+  // player showed previous and next). A plain state or an older Bridge
+  // without features keeps all three.
+  float features = 0.0f;
+  const bool has_features = is_json_payload &&
+                            extract_json_number_field_cstr(payload_start, "supported_features", features) &&
+                            isfinite(features) && features >= 0.0f;
+  const media_controls::Shown shown =
+      media_controls::shown(state.c_str(), has_features, has_features ? static_cast<uint32_t>(lroundf(features)) : 0U);
+  const bool shown_flags[] = {shown.previous, shown.play_pause, shown.next};
+  lv_obj_t* const controls[] = {widgets.previous_label, widgets.play_pause_label, widgets.next_label};
+  for (size_t i = 0; i < 3; ++i) {
+    lv_obj_t* button = controls[i] ? lv_obj_get_parent(controls[i]) : nullptr;
+    if (!button || lv_obj_has_flag(button, LV_OBJ_FLAG_HIDDEN) == !shown_flags[i]) continue;
+    if (shown_flags[i]) lv_obj_remove_flag(button, LV_OBJ_FLAG_HIDDEN);
+    else lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
   }
   if (widgets.play_pause_label) {
     String icon = getMdiChar(media_icon_for_state(state));

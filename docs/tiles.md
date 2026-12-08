@@ -69,7 +69,7 @@ Shows a numeric or text-valued `sensor.*` entity. Configure the unit, decimals, 
 </figure>
 </div>
 
-**Popup:** the current value in the header and its history: a graph for numbers with **30D**, **7D**, **24H**, **6H**, and **1H**, or a timeline and Activity list for text states with **7D** or **24H**. The **30D** and **1H** ranges need HomeTiles Bridge v0.9.6 or newer. Touch the graph and move your finger to read an earlier value; the time and value appear above the graph, and the marker stays where you let go.
+**Popup:** the current value in the header and its history: a graph for numbers with **30D**, **7D**, **24H**, **6H**, and **1H**, or a timeline and Activity list for text states with **7D** or **24H**. The **30D** and **1H** ranges need HomeTiles Bridge v0.9.6 or newer. Touch the graph and move your finger to read an earlier value; the time and value appear above the graph, and the marker stays where you let go. Set **Open popup** to **Never** for a value whose history helps nobody, such as departure times: the tile then does nothing when tapped.
 
 A local [DS18B20 input](hardware-io.md) can also supply the value without Home Assistant; local inputs have no Home Assistant history popup.
 
@@ -355,7 +355,7 @@ Shows current conditions and the next days from a `weather` entity. The number o
 
 ### Media
 
-Shows cover art, title, and playback controls for a `media_player` entity. Media tiles need at least 2×2 cells. With **From cover**, the icon and the tile take the color of the cover art. The icon shows whether the player plays, pauses or is off (for example `speaker-play`), and while a song plays or pauses, bars stand over its title and move while it plays.
+Shows cover art, title, and playback controls for a `media_player` entity. Media tiles need at least 2×2 cells. With **From cover**, the icon and the tile take the color of the cover art. The icon shows whether the player plays, pauses or is off (for example `speaker-play`), and while a song plays or pauses, bars stand over its title and move while it plays. Previous, play and next follow Home Assistant's media card: previous and next only while the player plays or is paused, play while it is paused or idle, pause while it plays, nothing while it is off.
 
 <div class="ht-type-shots ht-type-pair" markdown>
 <div class="ht-type-stack" markdown>
@@ -370,7 +370,7 @@ Shows cover art, title, and playback controls for a `media_player` entity. Media
 </figure>
 </div>
 
-**Popup:** cover art with title, artist and album, the time bar, playback controls and volume. **Popup** in the Web Admin chooses **Cover left** or **Cover centered**. The popup shows only the controls the player offers in Home Assistant; shuffle and repeat take the icon's color and a dot when they are on. The time follows the position Home Assistant reports.
+**Popup:** cover art with title, artist and album, the time bar, playback controls and volume. **Popup** in the Web Admin chooses **Cover left** or **Cover centered**. The popup shows only the controls the player offers in Home Assistant, by the same rule as the tile: shuffle, previous, next and repeat only while the player plays or is paused. Like Home Assistant's player window, **Stop** is an extra button in the bottom left corner, shown while a player that supports it plays or is paused. Shuffle and repeat take the icon's color and a dot when they are on. The time follows the position Home Assistant reports.
 
 The **⋯** button in the bottom right corner opens a menu with up to three lists, each where the player offers it:
 
@@ -527,9 +527,27 @@ Shows pictures and video. Choose the tile's **Source**; the tile holds up to eig
 
 - **Home Assistant:** `camera` and `image` entities. A camera can also be the [built-in camera](bridge.md#built-in-camera) of another HomeTiles display.
 - **Rain radar:** a place: **Home** (Home Assistant's location), a Home Assistant **Zone**, a town found by its name, or **Own coordinates** (latitude and longitude). The Bridge draws the radar from RainViewer (in Germany the DWD, elsewhere NASA, when it fails), with nothing to set up.
-- **Webcam:** the `https` address of a webcam picture, or of a webcam's own page that names its picture (Foto-Webcam, Panomax, snow-online and many others). When the Web Admin says the site blocks the request and the site allows its pictures to be used, paste the address of the picture itself (in the browser: right-click the picture, **Copy image address**).
+- **Webcam:** the `https` address of a webcam picture, or of a webcam's own page that names its picture (Foto-Webcam, Panomax, snow-online and many others). See [Add a webcam](#add-a-webcam).
 
 The Bridge keeps the rain radar's and the webcams' pictures for 24 hours, at fixed times every 10 minutes. The popup shows **Synced 10:20** in its head, and a time bar with **Play** once there are two pictures: the radar brings its last two hours at once, Foto-Webcam and snow-online their last day, other webcams collect from when they are added. Webcam pictures belong to the webcam's operator: show only pictures the site allows you to use. Some portals ask for consent first, some do not allow it at all.
+
+#### Add a webcam
+
+1. Open the webcam in your browser: the page of that one webcam, not an overview of several. Copy the address from the browser's address bar.
+2. In the tile, choose **Source: Webcam**, then **Add webcam**, and paste the address.
+3. After a few seconds the tile shows the picture. What the Web Admin may say under the entry:
+    - **No picture was found on this page.** The page does not name its picture. Right-click the webcam picture in the browser, choose **Copy image address**, and paste that address instead.
+    - **This site blocks the request.** The site does not let the Bridge read the page. Paste the picture's own address the same way, but only where the site allows its pictures to be used.
+4. New pictures come every 10 minutes; **Play** appears in the popup once there are two.
+
+You can simply try a link: the Web Admin tells within seconds whether the Bridge finds a picture. These portals were checked with HomeTiles:
+
+| Portal | Paste | What the tile gets |
+| --- | --- | --- |
+| Foto-Webcam | the webcam's page, `https://www.foto-webcam.eu/webcam/<name>/` | a new picture every 10 minutes, the last day at once |
+| Panomax | the webcam's page, `https://<place>.panomax.com/` | the current preview of the panorama |
+| snow-online | the webcam's page | the current picture; the archive holds only a few a day |
+| Any other site | the page, or the picture's own address | collects from when it is added |
 
 - **Tile shows:** the entry on the tile, or **Last chosen**: the one last chosen in the popup, until the display restarts.
 - **Show:** the icon, or the **Picture**: the tile shows the current image in its own size, with the title in a pill. **Circle and title** can be **Automatic**, **Dark** or **Light**, with an adjustable transparency.

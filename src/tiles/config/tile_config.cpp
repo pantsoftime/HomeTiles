@@ -470,8 +470,8 @@ static void unpackIconDiscOptions(uint16_t packed, Tile& tile) {
   tile.icon_glow = (packed & kIconGlowOffBit) == 0;
 }
 
-// The V7 popup mode byte holds long or short press (0 or 1); b343 kept a
-// tile Design in its top bits, read past them.
+// The V7 popup mode byte holds long or short press (0 or 1), or no popup (2,
+// Sensor only, #158); b343 kept a tile Design in its top bits, read past them.
 static constexpr uint8_t kPopupModeMask = 0x3Fu;
 
 static uint16_t getNavigateTargetId(const Tile& tile) {
@@ -1509,10 +1509,8 @@ static void packTile(const Tile& in, PackedTileV7& out) {
   if (shouldNormalizeGaugeRange(in.type)) {
     normalizeGaugeRange(out.sensor_gauge_min, out.sensor_gauge_max);
   }
-  out.popup_open_mode = (tileTypeStoresPopupMode(in.type) &&
-                         getTilePopupOpenMode(in) == TILE_POPUP_OPEN_SHORT_PRESS)
-                            ? TILE_POPUP_OPEN_SHORT_PRESS
-                            : TILE_POPUP_OPEN_LONG_PRESS;
+  out.popup_open_mode = tileTypeStoresPopupMode(in.type) ? getTilePopupOpenMode(in)
+                                                         : TILE_POPUP_OPEN_LONG_PRESS;
   out.reserved[0] = in.background_opacity;
   out.reserved[1] = static_cast<uint8_t>(in.view_id);
   out.reserved[2] = static_cast<uint8_t>(in.view_id >> 8);
@@ -1696,9 +1694,12 @@ static void unpackTileV7(const PackedTileV7& in, Tile& out) {
         static_cast<uint8_t>(in.scene_alias[kSensorNavTargetByte]) |
         (static_cast<uint8_t>(in.scene_alias[kSensorNavTargetByte + 1]) << 8);
   }
-  if (tileTypeStoresPopupMode(out.type) &&
-      (in.popup_open_mode & kPopupModeMask) == TILE_POPUP_OPEN_SHORT_PRESS) {
-    out.popup_open_mode = TILE_POPUP_OPEN_SHORT_PRESS;
+  if (tileTypeStoresPopupMode(out.type)) {
+    const uint8_t mode = in.popup_open_mode & kPopupModeMask;
+    if (mode == TILE_POPUP_OPEN_SHORT_PRESS ||
+        (mode == TILE_POPUP_OPEN_NEVER && tileTypeAllowsNoPopup(out.type))) {
+      out.popup_open_mode = mode;
+    }
   }
   out.key_code = in.key_code;
   out.key_modifier = in.key_modifier;

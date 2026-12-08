@@ -1,8 +1,10 @@
 #include "src/ui/navigation/view_navigation.h"
 #include "src/ui/navigation/view_protocol.h"
 #include "src/ui/ui_manager.h"
+#include "src/ui/tabs/settings/settings_screen.h"
 #include "src/ui/tabs/settings/tab_settings.h"
 #include "src/ui/tabs/tiles/tab_tiles_unified.h"
+#include "src/ui/tabs/tiles/home_bar.h"
 #include "src/ui/popups/camera/camera_popup.h"
 #include "src/ui/popups/light/light_popup.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
@@ -43,9 +45,9 @@ bool catalog_complete = false;
 uint32_t last_catalog_ms = 0;
 uint32_t last_state_ms = 0;
 String last_state_key;
-// The catalog's language: its names are in it ("Home", the folder paths, "Full
-// screen"), and the Bridge keeps a catalog until its revision changes (#72).
-String catalog_language;
+// The catalog's Home name (catalogHomeName): the Bridge keeps a catalog until
+// its revision changes (#72), so a new Home title publishes it again.
+String catalog_home;
 String popup_entity;
 String command_topic;
 String refresh_topic;
@@ -75,6 +77,8 @@ String topic(const char* suffix) {
 
 bool popupSupported(const Tile& tile) {
   if (!tile.sensor_entity.length()) return false;
+  // A tile set to open no popup (#158) is no popup target either.
+  if (getTilePopupOpenMode(tile) == TILE_POPUP_OPEN_NEVER) return false;
   switch (tile.type) {
     case TILE_NUMBER: case TILE_SELECT: case TILE_DATETIME:
     case TILE_SENSOR: case TILE_BINARY_SENSOR: case TILE_SWITCH:
@@ -120,14 +124,20 @@ String boundedLabel(const String& title, size_t bytes, bool suffix = false) {
   return value.substring(start, end);
 }
 
+// The catalog's labels name views for Home Assistant automations, so they never
+// follow the display language (Bridge #20: a script selecting "Home" failed once
+// the display was set to Polish): the English of the central tables, and Home
+// under its own title when it has one (the head bar's, home_bar::home_title).
+const char* catalogHomeName() {
+  return home_bar::home_title(i18n::strings("en").home);
+}
+
 String folderLabel(uint16_t folder) {
   String label;
   for (size_t depth = 0; depth < kMaxFolders; ++depth) {
     const FolderEntry* entry = tileConfig.getFolder(folder);
     if (!entry) return String();
-    const String name = folder == 0
-        ? String(i18n::strings(configManager.getConfig().language).home)
-        : String(entry->name);
+    const String name = folder == 0 ? String(catalogHomeName()) : String(entry->name);
     label = label.length() ? name + " / " + label : name;
     // Keep MQTT pages bounded, retaining the closest ancestors and unique ID.
     label = boundedLabel(label, 150, true);
@@ -142,6 +152,13 @@ void forgetPopup(lv_event_t* event) {
   if (lv_event_get_target(event) == popup_card) popup_card = nullptr;
 }
 
+// A Camera tile set to open in full screen hides the popup card while its
+// full screen shows (camera_popup.cpp shell_skipped): the popup is still open.
+bool popupShown() {
+  if (!popup_card) return false;
+  return !lv_obj_has_flag(popup_card, LV_OBJ_FLAG_HIDDEN) || camera_popup_is_visible();
+}
+
 void cancelPending() {
   if (pending.waiting) tiles_cancel_folder_switch(pending.waiting_folder);
   pending.active = false;
@@ -150,13 +167,14 @@ void cancelPending() {
   pending.path.clear();
 }
 
-// A new display language counts as a view change: the catalog goes out again
-// in it under a new revision, and commands for the old revision are refused.
-void serviceLanguage() {
-  const char* language = configManager.getConfig().language;
-  if (catalog_language == language) return;
-  if (catalog_language.length()) tileConfig.noteViewLabelsChanged();
-  catalog_language = language;
+// A new Home title counts as a view change (#72): the catalog goes out again
+// with it under a new revision, and commands for the old revision are refused.
+// The display language changes no label (catalogHomeName).
+void serviceHomeTitle() {
+  const char* home = catalogHomeName();
+  if (catalog_home == home) return;
+  if (catalog_home.length()) tileConfig.noteViewLabelsChanged();
+  catalog_home = home;
 }
 
 void startCatalog() {
@@ -202,8 +220,8 @@ void serviceCatalog(uint32_t now) {
   // automations). A key of its own: Bridges before v0.9.0b27 ignore it, while
   // an unknown id in "targets" would make them drop the whole page.
   JsonArray full_options = doc.createNestedArray("full_targets");
-  const char* full_text =
-      i18n::strings(configManager.getConfig().language).camera_view_full_screen;
+  // English like Home's name: no label follows the display language.
+  const char* full_text = i18n::strings("en").camera_view_full_screen;
   for (const Tile& tile : grid->tiles) {
     if (!tile.view_id || !popupSupported(tile)) continue;
     String name = tile.title;
@@ -312,7 +330,7 @@ DisplayedView displayedView() {
   else if (is_image_screensaver_visible()) mode = "screensaver";
   else if (is_pin_popup_visible()) mode = "pin";
   else if (uiManager.activeTab() != 0) mode = "settings";
-  else if (popup_card && !lv_obj_has_flag(popup_card, LV_OBJ_FLAG_HIDDEN)) {
+  else if (popupShown()) {
     mode = "popup";
     if (popup_source) {
       current = "tile:" + String(popup_source);
@@ -362,13 +380,51 @@ void viewNavigationClosePopups() {
   hide_vacuum_popup();
 }
 
+// Back to Home after the time without a touch (#163), once per quiet spell:
+// popups, the PIN popup and Settings close and the first page shows, like the
+// View select's Home. While the display sleeps the return waits for the wake,
+// so the panel wakes on Home. An open dialog, text entry or the first-start
+// setup in Settings stays, as for the edge swipes; a streaming camera popup
+// counts as activity (HomeTiles.ino) and stays too.
+void viewNavigationServiceHomeReturn(uint32_t last_activity_ms) {
+  static bool handled = false;  // a quiet spell was handled (activity at any ms, 0 too)
+  static uint32_t handled_activity_ms = 0;
+  static bool due = false;
+  const DeviceConfig& cfg = configManager.getConfig();
+  if (!cfg.home_return_enabled || cfg.home_return_seconds == 0) {
+    due = false;
+    return;
+  }
+  const uint32_t quiet_ms = static_cast<uint32_t>(cfg.home_return_seconds) * 1000U;
+  if (static_cast<uint32_t>(millis() - last_activity_ms) >= quiet_ms &&
+      !(handled && handled_activity_ms == last_activity_ms)) {
+    handled = true;
+    handled_activity_ms = last_activity_ms;
+    due = true;
+  }
+  if (!due || powerManager.isInSleep()) return;
+  due = false;
+  const bool in_settings = uiManager.activeTab() != 0;
+  if (in_settings && settings_screen::overlay_open()) return;
+  if (!in_settings && !popupShown() && !is_pin_popup_visible() && !tiles_folder_switch_pending() &&
+      tileConfig.getActiveFolderId() == TileConfig::rootFolderId()) {
+    return;
+  }
+  cancelPending();
+  viewNavigationClosePopups();
+  hide_pin_popup();
+  uiManager.switchToFolder(TileConfig::rootFolderId());
+  Serial.printf("[HomeReturn] Back to Home after %u s without a touch\n",
+                static_cast<unsigned>(cfg.home_return_seconds));
+}
+
 void viewNavigationSource(lv_obj_t* source) {
   if (!remote_opening) cancelPending();
   popup_source = tiles_view_id_for_object(source);
 }
 
 uint16_t viewNavigationVisiblePopupTile() {
-  if (!popup_source || !popup_card || lv_obj_has_flag(popup_card, LV_OBJ_FLAG_HIDDEN)) return 0;
+  if (!popup_source || !popupShown()) return 0;
   return popup_source;
 }
 
@@ -492,7 +548,7 @@ void viewNavigationService() {
   static uint32_t last_service = 0;
   if (now - last_service < 100) return;
   last_service = now;
-  if (popup_card && !lv_obj_has_flag(popup_card, LV_OBJ_FLAG_HIDDEN) && popup_source) {
+  if (popupShown() && popup_source) {
     bool still_configured = false;
     for (const Tile& tile : tileConfig.getActiveGrid().tiles) {
       if (tile.view_id == popup_source && popupSupported(tile) &&
@@ -500,7 +556,7 @@ void viewNavigationService() {
     }
     if (!still_configured) viewNavigationClosePopups();
   }
-  serviceLanguage();
+  serviceHomeTitle();
   servicePending(now);
   serviceCatalog(now);
   publishState(now);

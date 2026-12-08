@@ -225,7 +225,13 @@ static void sensor_graph_area_cb(lv_event_t* e) {
     }
     const int32_t points = area_graph::chart_points(chart, series, area->points, count);
     area->key = key;
-    area->built = points > 0;
+    // A graph without a line yet (its day has not come) is remembered too:
+    // its rows stay empty and nothing is drawn until its values change. It
+    // asked lv_chart for all its 288 points again on every draw, in every
+    // strip of every frame (user 2026-12-06, V2 b689 log: a page's first
+    // frame took 210 ms with five empty graphs, then 146, 131 and 104 ms as
+    // their days came, 88 ms with all of them).
+    area->built = true;
     if (!points) return;
     const size_t bytes = static_cast<size_t>(width) * static_cast<size_t>(height);
     if (2 * bytes > area->capacity) {
@@ -793,12 +799,15 @@ lv_obj_set_style_bg_grad_dir(card, LV_GRAD_DIR_NONE, LV_PART_MAIN | LV_STATE_PRE
       tile.icon_colors
     };
 
-    const lv_event_code_t popup_event =
-        (getTilePopupOpenMode(tile) == TILE_POPUP_OPEN_SHORT_PRESS)
-            ? LV_EVENT_SHORT_CLICKED
-            : LV_EVENT_LONG_PRESSED;
-
-    lv_obj_add_event_cb(card, sensor_popup_click_cb, popup_event, data);
+    // Never (#158): no popup on a tap or a long press; the data stays for the
+    // delete callback below.
+    const uint8_t popup_mode = getTilePopupOpenMode(tile);
+    if (popup_mode != TILE_POPUP_OPEN_NEVER) {
+      const lv_event_code_t popup_event = (popup_mode == TILE_POPUP_OPEN_SHORT_PRESS)
+                                              ? LV_EVENT_SHORT_CLICKED
+                                              : LV_EVENT_LONG_PRESSED;
+      lv_obj_add_event_cb(card, sensor_popup_click_cb, popup_event, data);
+    }
 
     // Optional navigation on the OTHER gesture: a tile can show its history on
     // one press and open a related page on the other. Same shape the switch

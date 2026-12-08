@@ -3,8 +3,6 @@
 MqttTopicRegistry mqttTopics;
 
 const MqttTopicRegistry::TopicDescriptor MqttTopicRegistry::kDescriptors[] = {
-  {TopicKey::SENSOR_OUT, TopicDomain::Sensor, "outside_c"},
-  {TopicKey::SENSOR_IN, TopicDomain::Sensor, "inside_c"},
   {TopicKey::SENSOR_SOC, TopicDomain::Sensor, "soc_pct"},
   {TopicKey::SCENE_CMND, TopicDomain::Command, "scene"},
   {TopicKey::LIGHT_CMND, TopicDomain::Command, "light"},
@@ -17,7 +15,6 @@ const MqttTopicRegistry::TopicDescriptor MqttTopicRegistry::kDescriptors[] = {
   {TopicKey::STAT_CONN, TopicDomain::State, "connected"},
   {TopicKey::STAT_IP, TopicDomain::State, "ip"},
   {TopicKey::TELE_UP, TopicDomain::Telemetry, "uptime"},
-  {TopicKey::HA_WOHN_TEMP, TopicDomain::HaStatestream, "sensor/og_wohnbereich_sensor_temperatur/state"},
   {TopicKey::DISPLAY_BRIGHTNESS_CMND, TopicDomain::Command, "display_brightness"},
   {TopicKey::DISPLAY_BRIGHTNESS_STAT, TopicDomain::State, "display_brightness"},
   {TopicKey::SCREENSAVER_BRIGHTNESS_CMND, TopicDomain::Command, "screensaver_brightness"},
@@ -99,8 +96,6 @@ String MqttTopicRegistry::buildPath(TopicDomain domain, const char* leaf) const 
       return state_root_ + leaf;
     case TopicDomain::Telemetry:
       return telemetry_root_ + leaf;
-    case TopicDomain::HaStatestream:
-      return ha_prefix_ + "/" + leaf;
   }
   return "";
 }

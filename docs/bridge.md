@@ -70,7 +70,7 @@ Each compatible display exposes a **View** Select entity (**Ansicht** in German)
 
 Choosing an option opens that target using the existing display navigation and popup. Manual navigation and closing a popup report the actual view back to HA. Opening another popup closes the previous one and releases its resources, including a camera stream. Folder PIN protection remains in effect.
 
-Options contain the folder path and a stable target suffix, so identical names remain distinguishable. Renaming or moving a tile updates its label; deleting it removes the option. Titles with line breaks remain two lines on the display but become one line in this list. Update an automation's option text if you rename or move its target.
+Options contain the folder path and a stable target suffix, so identical names remain distinguishable. They stay the same in every display language: Home is **Home**, or the Home title set in the Web Admin's [Head bar](web-admin.md#head-bar) tab, and a camera's full-screen option ends in **(Full screen)**. Renaming or moving a tile, or a new Home title, updates the labels; deleting a tile removes its option. Titles with line breaks remain two lines on the display but become one line in this list. Update an automation's option text if you rename or move its target.
 
 For example, use these actions after your doorbell trigger. Replace the Select entity and camera option with the exact values shown by your own display:
 
@@ -105,7 +105,7 @@ Pairing connects a display to the Bridge over the direct link. Every message bet
 
 The [Installation](installer.md#set-up-the-display) shows each step. To switch encryption off, unpair on the display or use **Security** in the Bridge options; the other side follows, and the display then counts as a new display.
 
-Displays paired over MQTT with firmware v0.8.0 keep their encrypted commands until they are paired again; pairing moves them to the direct link. Protocol details: [bridge-link.md](https://github.com/GalusPeres/HomeTiles/blob/main/docs-dev/bridge-link.md) and [command-encryption.md](https://github.com/GalusPeres/HomeTiles/blob/main/docs-dev/command-encryption.md).
+Displays paired over MQTT with firmware v0.8.0 keep their encrypted commands until they are paired again. They show **Pair** like a new display (HomeTiles v0.9.9), and pairing moves them to the direct link. Protocol details: [bridge-link.md](https://github.com/GalusPeres/HomeTiles/blob/main/docs-dev/bridge-link.md) and [command-encryption.md](https://github.com/GalusPeres/HomeTiles/blob/main/docs-dev/command-encryption.md).
 
 ## Local Hardware Entities { data-toc-label="Local I/O" }
 

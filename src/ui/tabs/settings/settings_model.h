@@ -27,6 +27,7 @@ struct DisplayValues {
   int brightness_min;
   int brightness_max;
   int sleep_index;  // sleep_steps() = never
+  int home_return_index;  // Back to Home (#163), sleep_steps() = never
   int saver_index;
   int saver_brightness;
   int saver_brightness_min;
@@ -45,6 +46,7 @@ uint8_t rotation_index();
 // Touches: `final` once the finger lifts (saved then).
 void brightness_changed(int percent, bool final);
 void sleep_changed(int index, bool final);
+void home_return_changed(int index, bool final);
 void saver_changed(int index, bool final);
 void saver_brightness_changed(int percent, bool final);
 void rotation_selected(uint8_t index);
@@ -134,9 +136,6 @@ bool panel_address(char* buf, size_t len);
 // "Direct · Bridge <host>" on the direct link, "MQTT · Broker <host>" over
 // MQTT; false while neither is set up.
 bool bridge_route(char* buf, size_t len);
-// True while the panel uses the direct Bridge link, where pairing seals the
-// states as well as the commands.
-bool link_active();
 // The pairing number as "123 456" while it is shown.
 bool pairing_number(char* buf, size_t len);
 // A note after unpairing without the Bridge's answer (remove it in Home

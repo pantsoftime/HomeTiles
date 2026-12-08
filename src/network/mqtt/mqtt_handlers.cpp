@@ -55,8 +55,6 @@
 // External temperature channels are configured by hardwareIo. Library presence
 // is not a board capability and must never enable GPIO 1/50 auto-probing.
 // Cached values for outgoing snapshots
-static float g_outside_c = 21.7f;
-static float g_inside_c = 22.4f;
 static int g_soc_pct = -1;
 static float g_external_temp_c = NAN;
 static bool g_external_temp_valid = false;
@@ -1034,25 +1032,12 @@ struct DynamicWeatherRoute {
 
 static std::vector<DynamicWeatherRoute> g_dynamic_weather_routes;
 
-static void handleOutside(const char* payload, size_t) {
-  g_outside_c = atof(payload);
-}
-
-static void handleInside(const char* payload, size_t) {
-  g_inside_c = atof(payload);
-}
-
 static void handleSoc(const char* payload, size_t) {
   g_soc_pct = atoi(payload);
 }
 
 static void handleSceneCommand(const char* payload, size_t) {
   Serial.printf("Scene command received: %s\n", payload);
-}
-
-static void handleHaWohnTemp(const char*, size_t) {
-  // Legacy fixed topic: nothing reads this value any more. It only printed
-  // every state into the log.
 }
 
 static bool parseBoolPayload(const char* payload, bool* out) {
@@ -1459,11 +1444,8 @@ static void handleAlarmResult(const char* payload, size_t length) {
 }
 
 static const TopicRoute kRoutes[] = {
-  {TopicKey::SENSOR_OUT, handleOutside, false},
-  {TopicKey::SENSOR_IN, handleInside, false},
   {TopicKey::SENSOR_SOC, handleSoc, false},
   {TopicKey::SCENE_CMND, handleSceneCommand, false},
-  {TopicKey::HA_WOHN_TEMP, handleHaWohnTemp, false},
   {TopicKey::DISPLAY_BRIGHTNESS_CMND, handleDisplayBrightnessCommand, false},
   {TopicKey::SCREENSAVER_BRIGHTNESS_CMND, handleScreensaverBrightnessCommand, false},
   {TopicKey::DISPLAY_ROTATE_CMND, handleDisplayRotateCommand, false},
@@ -2432,13 +2414,8 @@ void mqttSubscribeTopics() {
 void mqttPublishHomeSnapshot() {
   if (!networkManager.isMqttConnected()) return;
 
+  // Only values the panel measured itself leave it here.
   char buf[24];
-  dtostrf(g_outside_c, 0, 1, buf);
-  networkManager.mqttEnqueuePublish(mqttTopics.topic(TopicKey::SENSOR_OUT), buf, true);
-
-  dtostrf(g_inside_c, 0, 1, buf);
-  networkManager.mqttEnqueuePublish(mqttTopics.topic(TopicKey::SENSOR_IN), buf, true);
-
   if (batteryStateSupportsMeasurement()) {
     const int soc = readBatterySocPercent();
     if (batteryStateHasDisplayPercent()) snprintf(buf, sizeof(buf), "%d", soc);
@@ -3272,6 +3249,13 @@ void mqttPublishDiscovery() {
   for (const char* leaf : legacy_buttons) {
     snprintf(tpc, sizeof(tpc), "homeassistant/button/%s_%s/config", did, leaf);
     networkManager.mqttEnqueuePublish(tpc, "", true);
+  }
+
+  // Up to v0.9.8 every panel published two invented temperatures retained
+  // every 30 seconds (21.7 and 22.4, nothing measured them). An empty
+  // retained payload makes the broker forget them.
+  for (const char* leaf : {"/sensor/outside_c", "/sensor/inside_c"}) {
+    networkManager.mqttEnqueuePublish((mqttTopics.deviceBase() + leaf).c_str(), "", true);
   }
 
   Serial.println("Legacy Home Assistant discovery cleared");

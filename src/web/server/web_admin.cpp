@@ -47,6 +47,8 @@ void WebAdminServer::setGithubUpdateInstallFailed(const char* error) {
 
 // The Web Admin's heap watch (WebAdminServer::start()/handle()).
 static constexpr uint32_t kHeapDropBytes = 16U * 1024U;
+// The loop stall log names a step of 300 ms or more; the request log matches.
+static constexpr uint32_t kSlowRequestMs = 300;
 static bool g_heap_drop_named = false;
 
 void webAdminMarkActivity() {
@@ -92,7 +94,21 @@ bool WebAdminServer::start() {
       const String path = web.uri();
       const uint32_t lowest_before = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
       const uint32_t started_ms = millis();
+      WebSendPacer::takeSendMs();
+      WebSendPacer::takeStorageMs();
       const bool handled = next();
+      // A request that held the loop for kSlowRequestMs or more is named and
+      // split into reading a folder from storage, sending the answer and the
+      // rest (building it): [LoopStall] names only the step (V2 b685: 0.4 to
+      // 2.6 s per folder tab, cause open).
+      const uint32_t took_ms = millis() - started_ms;
+      const uint32_t send_ms = WebSendPacer::takeSendMs();
+      const uint32_t storage_ms = WebSendPacer::takeStorageMs();
+      if (took_ms >= kSlowRequestMs) {
+        Serial.printf("[WebAdmin] Slow request %s: %lu ms, of that %lu ms storage, %lu ms sending\n", path.c_str(),
+                      static_cast<unsigned long>(took_ms), static_cast<unsigned long>(storage_ms),
+                      static_cast<unsigned long>(send_ms));
+      }
       const uint32_t lowest_after = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
       if (lowest_after + kHeapDropBytes < lowest_before) {
         g_heap_drop_named = true;

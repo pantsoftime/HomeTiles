@@ -125,6 +125,8 @@ struct Strings {
   const char* popup_open;
   const char* short_press;
   const char* long_press;
+  // Popup trigger choice for a Sensor tile that opens no popup (#158).
+  const char* popup_never;
   const char* sensor_value_y_offset;
   const char* weather_entity;
   const char* energy_entity;
@@ -663,6 +665,8 @@ struct Strings {
   // Settings row labels (no colon).
   const char* settings_brightness;
   const char* settings_sleep;
+  // Back to Home after the time without a touch (#163).
+  const char* settings_home_return;
   const char* settings_rotation;
   const char* settings_screensaver;
   const char* settings_starts_after;
@@ -1207,6 +1211,10 @@ String format_number(const char* language_code,
                      float value,
                      uint8_t decimals,
                      bool trim_trailing_zeros = false);
+// A state with a tile's decimal places: a plain number rounded to `decimals`
+// (0xFF = as it comes, localized); any other text, a time such as "35:15"
+// included, stays as it is (#165).
+String format_decimals(const char* language_code, const String& value, uint8_t decimals);
 String weather_condition_label(const char* language_code, const String& condition);
 String weather_weekday_short(const char* language_code, const String& iso);
 const char* weather_month_short(const char* language_code, int month);

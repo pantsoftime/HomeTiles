@@ -3,8 +3,9 @@
 // playing bars, title, artist and album beside it; "Cover Mitte": the cover
 // centred, title and "artist · album" under it), the times always under the
 // time bar. Every distance around the controls is the card's left edge
-// (media_popup_layout.h). Shuffle, repeat, the source, the speakers and the
-// library show only with their Home Assistant feature; the source, the
+// (media_popup_layout.h). Shuffle, repeat, stop (bottom left, #160), the
+// source, the speakers and the library show only with their Home Assistant
+// feature; the source, the
 // speakers and the library are sub-views of the card (back arrow in the head
 // disc, the title names the level, the X closes). The library protocol is
 // memooox3's (PR #87, media_browse.cpp).
@@ -29,6 +30,7 @@
 #include "src/tiles/runtime/tile_renderer.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/media/artwork_scale.h"
+#include "src/types/media/controls.h"
 #include "src/types/media/playing_bars.h"
 #include "src/types/media/state_icon.h"
 #include "src/ui/navigation/view_navigation.h"
@@ -63,19 +65,15 @@ namespace {
 
 namespace ml = media_popup_layout;
 
-// Home Assistant's MediaPlayerEntityFeature bits the popup reads.
-constexpr uint32_t kFeaturePause = 1;
+// Home Assistant's MediaPlayerEntityFeature bits the popup reads; the
+// transport row's (play, pause, previous, next, stop, shuffle, repeat) are in
+// media_controls (controls.h).
 constexpr uint32_t kFeatureSeek = 2;
 constexpr uint32_t kFeatureVolumeSet = 4;
 constexpr uint32_t kFeatureVolumeMute = 8;
-constexpr uint32_t kFeaturePrevious = 16;
-constexpr uint32_t kFeatureNext = 32;
 constexpr uint32_t kFeatureSelectSource = 2048;
-constexpr uint32_t kFeaturePlay = 16384;
-constexpr uint32_t kFeatureShuffle = 32768;
 constexpr uint32_t kFeatureSoundMode = 65536;
 constexpr uint32_t kFeatureBrowse = 131072;
-constexpr uint32_t kFeatureRepeat = 262144;
 constexpr uint32_t kFeatureGrouping = 524288;
 
 // Bounds: players with extra fields, list lengths (the Bridge sends at most
@@ -310,7 +308,7 @@ uint32_t colors_key(const MediaColors& c) {
 // ---- Context ------------------------------------------------------------------
 enum class MediaView : uint8_t { Player, Library, Source, Group };
 
-enum class MediaAction : uint8_t { PlayPause, Previous, Next, Shuffle, Repeat, Group, Source, Library, Back, Menu };
+enum class MediaAction : uint8_t { PlayPause, Previous, Next, Shuffle, Repeat, Group, Source, Library, Back, Menu, Stop };
 
 // The v0.9.3 popup's lv_slider (user 2026-10-22: the b487-b494 sliders that
 // drew their own knob jittered; "wieder wie vorher"): LVGL draws the filled
@@ -377,6 +375,7 @@ struct MediaPopupContext {
   lv_obj_t* previous_label = nullptr;
   lv_obj_t* play_pause_label = nullptr;
   lv_obj_t* next_label = nullptr;
+  lv_obj_t* stop_label = nullptr;
   lv_obj_t* repeat_label = nullptr;
   lv_obj_t* volume_icon_label = nullptr;
   MediaSlider seek_slider;
@@ -992,8 +991,8 @@ static void set_control_enabled(lv_obj_t* obj, bool enabled) {
 // Home Assistant disables the controls of an unavailable player; the buttons
 // dim (LV_OPA_30, set at creation) and the handlers check `available`.
 static void apply_availability(MediaPopupContext* ctx) {
-  for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->next_label,
-                          ctx->repeat_label, ctx->volume_icon_label}) {
+  for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->stop_label,
+                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label}) {
     set_control_enabled(label ? lv_obj_get_parent(label) : nullptr, ctx->available);
   }
   set_control_enabled(ctx->menu_button, ctx->available);
@@ -1026,22 +1025,28 @@ bool menu_view_offered(const MediaPopupContext* ctx, MediaView view) {
 // The switch's order (user 2026-10-22 mockup): speakers, source, library.
 constexpr MediaView kMenuViews[] = {MediaView::Group, MediaView::Source, MediaView::Library};
 
-// The controls the player offers (its feature bits; an older Bridge sends
-// none: previous, play and next as before, nothing more).
+// The controls the player offers in its state, like Home Assistant's own
+// media card (media_controls::shown, also the tile's; user 2026-12-03: an
+// idle player showed every button). An older Bridge sends no features:
+// previous, play and next as before, nothing more.
 static void apply_extras(MediaPopupContext* ctx) {
   const MediaExtras& x = extras_of(ctx->entity_id);
   const bool known = x.has_features;
   const uint32_t f = x.features;
   auto button = [](lv_obj_t* label) { return label ? lv_obj_get_parent(label) : nullptr; };
-  set_shown(button(ctx->shuffle_label), known && (f & kFeatureShuffle) && x.has_shuffle);
+  const media_controls::Shown shown = media_controls::shown(x.state.c_str(), known, f);
+  // Stop in the bottom left corner (build_player), like Home Assistant's
+  // extra stop button under its player window's controls.
+  set_shown(button(ctx->stop_label), shown.stop);
+  set_shown(button(ctx->shuffle_label), shown.shuffle && x.has_shuffle);
   style_toggle(ctx->shuffle_label, ctx->colors, x.shuffle);
   const bool repeat_on = x.repeat.length() && !x.repeat.equalsIgnoreCase("off");
-  set_shown(button(ctx->repeat_label), known && (f & kFeatureRepeat) && x.repeat.length());
+  set_shown(button(ctx->repeat_label), shown.repeat && x.repeat.length());
   style_toggle(ctx->repeat_label, ctx->colors, repeat_on);
   set_icon(ctx->repeat_label, x.repeat.equalsIgnoreCase("one") ? "repeat-once" : "repeat");
-  set_shown(button(ctx->previous_label), !known || (f & kFeaturePrevious));
-  set_shown(button(ctx->next_label), !known || (f & kFeatureNext));
-  set_shown(button(ctx->play_pause_label), !known || (f & (kFeaturePlay | kFeaturePause)));
+  set_shown(button(ctx->previous_label), shown.previous);
+  set_shown(button(ctx->next_label), shown.next);
+  set_shown(button(ctx->play_pause_label), shown.play_pause);
   set_shown(button(ctx->volume_icon_label), !known || (f & (kFeatureVolumeMute | kFeatureVolumeSet)));
   slider_set_shown(ctx->volume_slider, !known || (f & kFeatureVolumeSet));
   set_shown(ctx->volume_value_label, !known || (f & kFeatureVolumeSet));
@@ -1071,7 +1076,7 @@ void reset_player_parts(MediaPopupContext* ctx) {
   ctx->album_clip = ctx->album_label = nullptr;
   ctx->seek_current_label = ctx->seek_duration_label = nullptr;
   ctx->shuffle_label = ctx->previous_label = ctx->play_pause_label = ctx->next_label = nullptr;
-  ctx->repeat_label = ctx->volume_icon_label = ctx->volume_value_label = nullptr;
+  ctx->stop_label = ctx->repeat_label = ctx->volume_icon_label = ctx->volume_value_label = nullptr;
   ctx->seek_slider = MediaSlider();
   ctx->volume_slider = MediaSlider();
   ctx->lines.clear();
@@ -1226,6 +1231,13 @@ static void build_player(MediaPopupContext* ctx, bool centered) {
   lv_obj_set_style_text_align(ctx->volume_value_label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_pos(ctx->volume_value_label, value_x,
                  ml::kVolumeTop + ml::kButton / 2 - line_height(popup_layout::font20()) / 2);
+  // Stop (#160, mockup media-stop): like Home Assistant's player window
+  // (frontend #54794) not in the main row but an extra button, here in the
+  // bottom left corner on the edge L, mirrored to the menu button. Hidden
+  // until apply_extras finds the stop bit while the player plays or pauses;
+  // the open menu covers it like the volume row.
+  lv_obj_add_flag(control_button(ctx, L, ml::kVolumeTop, "stop", MediaAction::Stop, &ctx->stop_label),
+                  LV_OBJ_FLAG_HIDDEN);
   build_menu(ctx);
   // The menu button in the bottom right corner on the edge L: three dots, a
   // full button, the circle only while pressed. On the card's root, so it
@@ -2077,6 +2089,16 @@ static void on_media_command(lv_event_t* e) {
       mqttPublishMediaCommand(ctx->entity_id.c_str(), "play_pause");
       break;
     }
+    case MediaAction::Stop: {
+      // Like play/pause: the play icon at once, the next state packet corrects it.
+      const float position = current_media_position(ctx);
+      ctx->is_playing = false;
+      ctx->media_position = position;
+      ctx->media_position_received_ms = millis();
+      set_icon(ctx->play_pause_label, "play");
+      mqttPublishMediaCommand(ctx->entity_id.c_str(), "stop");
+      break;
+    }
     case MediaAction::Previous: mqttPublishMediaCommand(ctx->entity_id.c_str(), "previous"); break;
     case MediaAction::Next: mqttPublishMediaCommand(ctx->entity_id.c_str(), "next"); break;
     case MediaAction::Shuffle:
@@ -2376,8 +2398,8 @@ static void recolor_player(MediaPopupContext* ctx) {
   }
   recolor_slider(ctx->seek_slider, c);
   recolor_slider(ctx->volume_slider, c);
-  for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->next_label,
-                          ctx->repeat_label, ctx->volume_icon_label}) {
+  for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->stop_label,
+                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label}) {
     recolor_button(label ? lv_obj_get_parent(label) : nullptr, label, c);
   }
   // Shuffle and repeat in their state's color, their dots in the icon's.

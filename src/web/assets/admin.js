@@ -15,6 +15,10 @@ function t(key) {
   // change made on the display shows only after a reload. A small poll
   // notices it and reloads once nothing is being edited here.
   const DEVICE_LANGUAGE_POLL_MS = 15000;
+  // The System page shows the connection and the pairing; while it is on
+  // screen the same poll runs faster, so it follows the panel.
+  const DEVICE_LINK_POLL_MS = 3000;
+  let deviceLanguageCheckBusy = false;
 
   function adminEditsPending() {
     if (typeof layoutWindowOpen === 'function' && layoutWindowOpen()) return true;
@@ -31,8 +35,35 @@ function t(key) {
     return badge ? badge.classList.contains('is-on') : null;
   }
 
+  // Settings > System, Home Assistant row: "connected" follows the poll in
+  // place (user 2026-12-06: the page said "Connected" while the panel did
+  // not). True when the route or the pairing changed, which the page shows
+  // in several rows and fields: the caller reloads it then. A key the page
+  // already reloaded for is left alone, so a mismatch cannot loop.
+  function applyHomeAssistantState(data) {
+    const row = document.getElementById('ha_state_row');
+    if (!row || data?.ha === undefined) return false;
+    const on = Number(data.ha) === 1;
+    const value = row.querySelector('.settings-state-value');
+    if (value && value.classList.contains('is-good') !== on) {
+      value.classList.toggle('is-good', on);
+      value.textContent = on ? row.dataset.on : row.dataset.off;
+      if (on) {
+        const icon = document.createElement('i');
+        icon.className = 'mdi mdi-check';
+        value.appendChild(icon);
+      }
+    }
+    const key = data.link_state === undefined ? '' : String(data.link_state);
+    if (!key || key === row.dataset.linkState) return false;
+    let reloaded = '';
+    try { reloaded = sessionStorage.getItem('linkStateReload') || ''; } catch (e) {}
+    return reloaded !== key;
+  }
+
   async function checkDeviceLanguage() {
-    if (document.hidden) return;
+    if (document.hidden || deviceLanguageCheckBusy) return;
+    deviceLanguageCheckBusy = true;
     try {
       const response = await fetch('/api/language', {cache: 'no-store'});
       // A password set on the panel: this page now needs the login.
@@ -47,9 +78,17 @@ function t(key) {
       // a password removed there showed only after a reload).
       const auth = data?.web_auth === undefined ? null : Number(data.web_auth) === 1;
       const authChanged = auth !== null && pageWebAuth() !== null && auth !== pageWebAuth();
-      if (((device && device !== page) || authChanged) && !adminEditsPending()) location.reload();
+      const linkChanged = applyHomeAssistantState(data);
+      if (((device && device !== page) || authChanged || linkChanged) && !adminEditsPending()) {
+        if (linkChanged) {
+          try { sessionStorage.setItem('linkStateReload', String(data.link_state)); } catch (e) {}
+        }
+        location.reload();
+      }
     } catch (error) {
       // Offline or signed out: the next poll tries again.
+    } finally {
+      deviceLanguageCheckBusy = false;
     }
   }
 
@@ -76,6 +115,9 @@ function t(key) {
 
   function watchDeviceLanguage() {
     window.setInterval(checkDeviceLanguage, DEVICE_LANGUAGE_POLL_MS);
+    window.setInterval(() => {
+      if (settingsTabActive() && activeSettingsPage === 'system') checkDeviceLanguage();
+    }, DEVICE_LINK_POLL_MS);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) checkDeviceLanguage();
     });
@@ -16534,8 +16576,10 @@ function maybeFillTitleFromSensor(tab) {
     if (decimals === undefined || decimals === null || decimals === '' || Number(decimals) === -1) {
       return localizeNumericText(text);
     }
-    const num = parseFloat(text.replace(',', '.'));
-    if (isNaN(num) || !isFinite(num)) return text;
+    // Only a whole number: a text such as "35:15" stays as it is, like
+    // the panel's i18n::format_decimals (#165).
+    const num = Number(text.replace(/,/g, '.'));
+    if (!Number.isFinite(num)) return text;
     const d = Math.max(0, Math.min(6, parseInt(decimals, 10) || 0));
     return formatLocalizedNumber(num, d, false);
   }
@@ -20292,11 +20336,35 @@ function maybeFillTitleFromMedia(tab) {
     try { data = JSON.parse(text); } catch (_) { return null; }
     if (!data || typeof data !== 'object') return null;
     const field = key => mediaPreviewText(data[key]);
+    const features = Number(data.supported_features);
     return {
       state: field('state'), title: field('media_title'), artist: field('media_artist'),
       album: field('media_album_name'), app: field('app_name'), source: field('source'),
       channel: field('media_channel'),
-      cover: field('entity_picture') || field('media_image_url')
+      cover: field('entity_picture') || field('media_image_url'),
+      features: data.supported_features !== undefined && data.supported_features !== null &&
+        Number.isFinite(features) && features >= 0 ? Math.round(features) : null
+    };
+  }
+
+  // media/controls.h media_controls::shown: the tile's previous, play/pause
+  // and next like Home Assistant's media card (computeMediaControls). Without
+  // features (an older Bridge) all three; without a state or unavailable
+  // (dimmed) what the features offer.
+  function mediaPreviewControls(state) {
+    const features = state?.features;
+    if (features === null || features === undefined) return {previous: true, playPause: true, next: true};
+    const name = String(state?.state || '').trim().toLowerCase();
+    const anyState = !name || name === 'unavailable';
+    const playing = anyState || name === 'playing';
+    const paused = anyState || name === 'paused';
+    const transport = playing || paused;
+    const has = bit => (features & bit) !== 0;
+    return {
+      previous: transport && has(16),
+      next: transport && has(32),
+      playPause: anyState ? has(16384 | 1)
+        : (playing && has(1)) || ((paused || name === 'idle') && has(16384)) || (name === 'on' && has(16384 | 1)),
     };
   }
 
@@ -20493,15 +20561,18 @@ function maybeFillTitleFromMedia(tab) {
           'px;border-radius:' + (L.barWidth / 2 * scale).toFixed(2) + 'px"></i>').join('') + '</div>';
     }
 
-    // Previous, play/pause and next at the bottom middle; an unavailable
-    // player dims them. Play is a white circle with the icon in the tile color.
+    // Previous, play/pause and next at the bottom middle, those the player
+    // offers in its state (mediaPreviewControls); an unavailable player dims
+    // them. Play is a white circle with the icon in the tile color.
     if (entity) {
       const unavailable = String(state?.state || '').trim().toLowerCase() === 'unavailable';
       const playing = String(state?.state || '').trim().toLowerCase() === 'playing';
+      const shown = mediaPreviewControls(state);
       const buttonY = height - L.button + L.buttonBottom;
       const iconTop = (Math.trunc((L.button - L.iconLine) / 2) + L.iconEmDy) * scale;
-      for (const [offset, icon, primary] of [[-L.buttonSide, 'skip-previous', false],
-        [0, playing ? 'pause' : 'play', true], [L.buttonSide, 'skip-next', false]]) {
+      for (const [offset, icon, primary, visible] of [[-L.buttonSide, 'skip-previous', false, shown.previous],
+        [0, playing ? 'pause' : 'play', true, shown.playPause], [L.buttonSide, 'skip-next', false, shown.next]]) {
+        if (!visible) continue;
         const x = Math.trunc((width - L.button) / 2) + offset;
         html += '<div class="media-preview-control' + (primary ? ' media-preview-play' : '') +
           (unavailable ? ' media-preview-disabled' : '') + '" style="' + at(x, buttonY) +

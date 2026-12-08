@@ -1,4 +1,5 @@
 #include "src/ui/shared/ui_surface_style.h"
+#include "src/ui/shared/time_window.h"
 #include "src/types/cover/renderer.h"
 
 #include <ArduinoJson.h>
@@ -357,7 +358,7 @@ void show_view(GridType grid_type, uint8_t index);
 // moments ago.
 bool held_value(GridType grid_type, uint8_t index, uint8_t& value) {
   if (!g_drag.data || g_drag.data->grid_type != grid_type || g_drag.data->index != index) return false;
-  if (!g_drag.dragging && static_cast<int32_t>(g_drag.block_until - millis()) <= 0) return false;
+  if (!g_drag.dragging && !time_window::active(g_drag.block_until, millis(), kRemoteBlockMs)) return false;
   value = g_drag.value;
   return true;
 }
@@ -757,8 +758,8 @@ lv_obj_t* render_cover_tile(lv_obj_t* parent, int col, int row,
               tile_renderer_get_tile_config(data->grid_type, data->index);
           CoverPopupInit init = popup_init(data->grid_type, data->index);
           if (!tile || !init.entity_id.length()) return;
-          // For now the popup keeps the global tile color and does not follow the
-          // tile (tile_icon_source::forget_popup_source); icon and circle match it.
+          // By design the popup keeps the global tile color and does not follow
+          // the tile (tile_icon_source::forget_popup_source); icon and circle match it.
           init.bg_color = tileDefaultBgColor();
           tile_icon_source::forget_popup_source(static_cast<lv_obj_t*>(lv_event_get_current_target(event)));
           finish_press_before_popup(event);

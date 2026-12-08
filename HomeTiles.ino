@@ -1395,6 +1395,7 @@ void loop() {
 
   loop_stall::enter(loop_stall::Step::Power);
   service_image_screensaver_auto(displayManager.getLastActivityTime());
+  viewNavigationServiceHomeReturn(displayManager.getLastActivityTime());
   if (first_run) Serial.println("[Loop] powerManager.update()...");
   powerManager.update(displayManager.getLastActivityTime());
   // FORK: a capture on a sleeping display wakes it for the listening dot.
