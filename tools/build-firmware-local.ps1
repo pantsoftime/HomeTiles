@@ -163,6 +163,13 @@ foreach ($define in $ExtraDefine) {
 $cppFlags = "-DHOMETILES_CI_TARGET -D$($buildProfile.define) $($extraDefineFlags -join ' ') $commonFlags"
 $cFlags = $cppFlags
 $elfFlags = $buildProfile.elfFlags
+# Every S3 build links LVGL's per-object draw code into internal RAM
+# (tools/s3-lvgl-iram/lvgl-iram.ld, measured b716-b735 on the Guition S3),
+# as the release workflow does.
+if ($isNativeS3) {
+    $iramScript = (Join-Path $PSScriptRoot 's3-lvgl-iram\lvgl-iram.ld').Replace('\', '/')
+    $elfFlags = ("$elfFlags -Wl,-T,$iramScript").Trim()
+}
 
 # The SDK flag file enables -fexceptions for all C++ code, but HomeTiles never
 # throws or catches; the unwind tables only cost flash. compiler.cpp.extra_flags
@@ -322,7 +329,10 @@ if (-not $isNativeS3) {
     if ($Profile -eq 'waveshare_7b_rev3' -and -not $hasJc8012SdioWrapper) {
         throw "Waveshare 7B rev3 SDIO configuration wrapper missing from $firmwareMap"
     }
-    if ($Profile -ne 'guition_jc8012p4a1' -and $Profile -ne 'waveshare_7b_rev3' -and $hasJc8012SdioWrapper) {
+    if ($Profile -eq 'guition_jc4880p443_portrait_rev3' -and -not $hasJc8012SdioWrapper) {
+        throw "JC4880P443 rev3 SDIO configuration wrapper missing from $firmwareMap"
+    }
+    if ($Profile -ne 'guition_jc8012p4a1' -and $Profile -ne 'waveshare_7b_rev3' -and $Profile -ne 'guition_jc4880p443_portrait_rev3' -and $hasJc8012SdioWrapper) {
         throw "Unexpected SDIO configuration wrapper found in $firmwareMap"
     }
 }

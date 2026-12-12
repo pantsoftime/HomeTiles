@@ -7,8 +7,11 @@
 
 #include "src/audio/assist_contract.h"
 #include "src/audio/speaker_contract.h"
+#include "src/audio/timer_chime.h"
+#include "src/audio/voice_timer_contract.h"
 #include "src/network/mqtt/mqtt_topics.h"
 #include "src/network/network_manager.h"
+#include "src/ui/timers/voice_timers.h"
 
 #if defined(HOMETILES_SPEAKER)
 #include <HTTPClient.h>
@@ -16,6 +19,7 @@
 #include <NetworkClientSecure.h>
 #include <Preferences.h>
 #include <driver/gpio.h>
+#include <driver/i2s_pdm.h>
 #include <driver/i2s_std.h>
 #include <esp_heap_caps.h>
 #include <freertos/FreeRTOS.h>
@@ -158,6 +162,7 @@ constexpr uint32_t kNotifyVolume = 1u << 1;
 constexpr uint32_t kNotifyShutdown = 1u << 2;
 constexpr uint32_t kNotifyAssist = 1u << 3;
 constexpr uint32_t kNotifyWake = 1u << 4;
+constexpr uint32_t kNotifyChime = 1u << 5;
 constexpr uint32_t kShutdownWaitMs = 1500;
 
 constexpr uint32_t kHttpTimeoutMs = 5000;
@@ -204,6 +209,8 @@ struct PlayRequest {
   uint16_t lead_ms;
   // The Bridge plays the clip again to resume: a pause closes the stream.
   bool restart;
+  // A voice timer's own sound: this level (0..1), unmuted; < 0 = media volume.
+  float volume_override;
 };
 
 // Assist capture: 16 kHz 16-bit stereo (one mic per slot). 6 x 320 frames x
@@ -245,6 +252,15 @@ PlayRequest* g_request = nullptr;
 // Loop-task parse buffer for the play URL.
 char* g_parse_url = nullptr;
 std::atomic<bool> g_play_pending{false};
+// A timer chime to play: chime | repeats << 8; kNoChime when none.
+constexpr uint16_t kNoChime = 0xFFFF;
+std::atomic<uint16_t> g_chime_request{kNoChime};
+// The timer volume of the requested chime (0..1).
+std::atomic<float> g_chime_volume{0.6f};
+// Worker only: while a chime plays the output uses the timer volume, unmuted;
+// below zero it follows the media volume and mute.
+float g_volume_override = -1.0f;
+std::atomic<bool> g_chime_active{false};
 // Bumped by stop, a newer play and shutdown; a clip ends when it changed.
 std::atomic<uint32_t> g_stop_generation{0};
 std::atomic<bool> g_shutdown{false};
@@ -344,11 +360,13 @@ void setAmp(bool on) {
 
 void applyVolumeIfChanged() {
   if (!g_codec_ready.load()) return;
-  const uint8_t reg = limitedVolumeRegister(g_volume.load(), speaker_board::kVolumeLimit);
+  const bool override = g_volume_override >= 0.0f;
+  const uint8_t reg = limitedVolumeRegister(override ? g_volume_override : g_volume.load(),
+                                            speaker_board::kVolumeLimit);
   if (reg != g_applied_volume_reg && audio_board::setOutputVolumeRegister(reg) == ESP_OK) {
     g_applied_volume_reg = reg;
   }
-  const int mute = g_muted.load() ? 1 : 0;
+  const int mute = !override && g_muted.load() ? 1 : 0;
   if (mute != g_applied_mute && audio_board::setOutputMute(mute != 0) == ESP_OK) {
     g_applied_mute = mute;
   }
@@ -395,6 +413,12 @@ void closeOutput() {
   g_tx_rate = 0;
 }
 
+// A PDM microphone needs I2S0, the P4's only PDM receiver: the output then
+// takes I2S1. Codec boards let the driver pick.
+constexpr bool kPdmInput = speaker_board::kInput == audio_chips::Input::Pdm;
+constexpr i2s_port_t kTxPort = kPdmInput ? I2S_NUM_1 : I2S_NUM_AUTO;
+constexpr i2s_port_t kRxPort = kPdmInput ? I2S_NUM_0 : I2S_NUM_AUTO;
+
 i2s_std_clk_config_t clockConfig(uint32_t rate) {
   i2s_std_clk_config_t clk = I2S_STD_CLK_DEFAULT_CONFIG(rate);
   clk.mclk_multiple = I2S_MCLK_MULTIPLE_256;
@@ -426,7 +450,7 @@ ErrorCode openOutput(uint32_t rate, bool live = false) {
     }
     g_tx_rate = rate;
   } else {
-    i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(kTxPort, I2S_ROLE_MASTER);
     chan.dma_desc_num = live ? kLiveDmaDescriptors : kDmaDescriptors;
     chan.dma_frame_num = live ? kLiveDmaFrames : kDmaFrames;
     // An underrun (flash write, busy core) plays silence, not an old buffer.
@@ -469,6 +493,24 @@ ErrorCode openOutput(uint32_t rate, bool live = false) {
 
 bool writeFrames(const int16_t* samples, size_t frames) {
   size_t written = 0;
+  if constexpr (speaker_board::kOutput == audio_chips::Output::I2sAmp) {
+    // No codec: the volume and mute scale the samples here.
+    const int32_t gain = audio_board::outputGainQ15();
+    int16_t scaled[256];
+    while (frames > 0) {
+      const size_t now = frames < 256 ? frames : 256;
+      for (size_t i = 0; i < now; ++i) {
+        scaled[i] = static_cast<int16_t>((static_cast<int32_t>(samples[i]) * gain) >> 15);
+      }
+      if (i2s_channel_write(g_tx, scaled, now * sizeof(int16_t), &written,
+                            kI2sWriteTimeoutMs) != ESP_OK) {
+        return false;
+      }
+      samples += now;
+      frames -= now;
+    }
+    return true;
+  }
   return i2s_channel_write(g_tx, samples, frames * sizeof(int16_t), &written,
                            kI2sWriteTimeoutMs) == ESP_OK;
 }
@@ -1238,6 +1280,8 @@ void playRequest(const PlayRequest& request, uint8_t* stream_memory) {
   g_clip_stats.internal_lowest = g_clip_stats.internal_before;
   if (!bridge_stream) setPublic(PublicState::Playing, ErrorCode::None);
   g_live_lead_ms.store(request.live ? request.lead_ms : 0);
+  // A timer's own sound plays at the timer volume, like the chimes.
+  g_volume_override = request.volume_override >= 0.0f ? clampVolume(request.volume_override) : -1.0f;
   Serial.printf("%s Playing %s\n", kLogPrefix, request.id);
   ErrorCode result = playUrl(request.id, request.url, request.live, generation, stream_memory);
   // A long pause can outlast the server's patience: the connection is gone
@@ -1254,6 +1298,10 @@ void playRequest(const PlayRequest& request, uint8_t* stream_memory) {
     result = playUrl(request.id, request.url, request.live, generation, stream_memory);
   }
   closeOutput();
+  if (g_volume_override >= 0.0f) {
+    g_volume_override = -1.0f;
+    applyVolumeIfChanged();
+  }
   g_pause_requested.store(false);
   if (g_clip_released && result == ErrorCode::None && !stopRequested(generation)) {
     Serial.printf("%s Clip %s paused at %.1f s, stream closed: internal RAM %u KB before, lowest %u KB\n",
@@ -1277,6 +1325,36 @@ void playRequest(const PlayRequest& request, uint8_t* stream_memory) {
     setStatusId(request.id);
     setPublic(PublicState::Idle, result);
   }
+}
+
+// Worker: a voice timer chime (timer_chime.h), rendered in blocks straight
+// into the output; a newer play or stop (the stop generation) ends it.
+// g_chime_active is already set (the worker's loop), so a stop arriving
+// while the output opens still ends it.
+void renderChime(uint16_t request, uint32_t generation) {
+  timer_chime::ChimeSynth synth;
+  if (!synth.begin(static_cast<uint8_t>(request & 0xFF), static_cast<uint8_t>(request >> 8)) ||
+      !g_codec_ready.load()) {
+    g_chime_active.store(false);
+    return;
+  }
+  // The timer volume, not the media volume or mute, for the chime only.
+  g_volume_override = g_chime_volume.load();
+  if (openOutput(timer_chime::kSampleRate) != ErrorCode::None) {
+    g_volume_override = -1.0f;
+    applyVolumeIfChanged();
+    g_chime_active.store(false);
+    return;
+  }
+  int16_t block[256];
+  while (!stopRequested(generation)) {
+    const size_t frames = synth.render(block, sizeof(block) / sizeof(block[0]));
+    if (frames == 0 || !writeFrames(block, frames)) break;
+  }
+  closeOutput();
+  g_volume_override = -1.0f;
+  applyVolumeIfChanged();
+  g_chime_active.store(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1318,7 +1396,7 @@ bool allocateCaptureBuffers() {
 // and LRCK; an ES7210 sends MIC1/MIC2 as the left/right slot on din, an
 // ES8311 its one ADC on the left slot.
 assist::ErrorCode openInput() {
-  i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+  i2s_chan_config_t chan = I2S_CHANNEL_DEFAULT_CONFIG(kRxPort, I2S_ROLE_MASTER);
   chan.dma_desc_num = kRxDmaDescriptors;
   chan.dma_frame_num = kRxDmaFrames;
   const esp_err_t created = i2s_new_channel(&chan, nullptr, &g_rx);
@@ -1328,6 +1406,16 @@ assist::ErrorCode openInput() {
                   esp_err_to_name(created));
     return created == ESP_ERR_NO_MEM ? assist::ErrorCode::OutOfMemory : assist::ErrorCode::Busy;
   }
+#if defined(HOMETILES_SPEAKER_PDM_MIC)
+  // A PDM microphone on its own clock and data pins: mono, the driver's
+  // decimation and 35.5 Hz high-pass (the board makers' example values).
+  i2s_pdm_rx_config_t config = {};
+  config.clk_cfg = I2S_PDM_RX_CLK_DEFAULT_CONFIG(assist::kSampleRate);
+  config.slot_cfg = I2S_PDM_RX_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO);
+  config.gpio_cfg.clk = speaker_board::kPdmClk;
+  config.gpio_cfg.din = speaker_board::kPdmDin;
+  if (i2s_channel_init_pdm_rx_mode(g_rx, &config) != ESP_OK) {
+#else
   i2s_std_config_t config = {};
   config.clk_cfg = clockConfig(assist::kSampleRate);
   config.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT,
@@ -1339,6 +1427,7 @@ assist::ErrorCode openInput() {
   config.gpio_cfg.dout = I2S_GPIO_UNUSED;
   config.gpio_cfg.din = speaker_board::kI2sDin;
   if (i2s_channel_init_std_mode(g_rx, &config) != ESP_OK) {
+#endif
     i2s_del_channel(g_rx);
     g_rx = nullptr;
     return assist::ErrorCode::MicUnavailable;
@@ -1408,6 +1497,12 @@ int readMono() {
   if (read != ESP_OK && bytes_read == 0) {
     Serial.printf("%s Microphone read failed (%s)\n", kLogPrefix, esp_err_to_name(read));
     return -1;
+  }
+  if (kPdmInput) {
+    // The PDM receiver delivers mono samples already.
+    const size_t samples = bytes_read / sizeof(int16_t);
+    memcpy(g_mono, g_chunk, samples * sizeof(int16_t));
+    return static_cast<int>(samples);
   }
   const size_t frames = bytes_read / (2 * sizeof(int16_t));
   // FORK: the chosen slot(s) and the digital boost (mic_tuning_fork.h); an
@@ -1818,6 +1913,18 @@ void workerMain(void*) {
         g_wake_resume_ms = millis();
       }
     }
+    if (bits & kNotifyChime) {
+      // Active before the request is taken: stopChime() then always ends it.
+      const uint32_t generation = g_stop_generation.load();
+      g_chime_active.store(true);
+      const uint16_t chime = g_chime_request.exchange(kNoChime);
+      if (chime != kNoChime) {
+        renderChime(chime, generation);
+        g_wake_resume_ms = millis();
+      } else {
+        g_chime_active.store(false);
+      }
+    }
     if (bits & kNotifyAssist) {
       AssistRequest assist_request = {};
       uint32_t generation = 0;
@@ -1915,6 +2022,55 @@ uint8_t capabilityBits() {
 }  // namespace
 
 bool supported() { return kSupported; }
+
+bool playChime(uint8_t chime, uint8_t repeats, float volume) {
+#if defined(HOMETILES_SPEAKER)
+  if (!g_worker || g_shutdown.load() || !g_codec_ready.load() || chime >= timer_chime::kChimeCount || repeats == 0) {
+    return false;
+  }
+  g_chime_volume.store(clampVolume(volume));
+  // A listening Assist session keeps the I2S lines.
+  if (static_cast<assist::PublicState>(g_assist_state.load()) == assist::PublicState::Listening ||
+      g_assist_pending.load()) {
+    return false;
+  }
+  // Ends the clip or chime playing now, before the request is visible, so
+  // the worker never takes the new chime under the old generation.
+  g_stop_generation.fetch_add(1);
+  g_chime_request.store(static_cast<uint16_t>(chime | (repeats << 8)));
+  notifyWorker(kNotifyChime);
+  return true;
+#else
+  (void)chime;
+  (void)repeats;
+  (void)volume;
+  return false;
+#endif
+}
+
+void stopChime() {
+#if defined(HOMETILES_SPEAKER)
+  g_chime_request.store(kNoChime);
+  if (g_chime_active.load()) g_stop_generation.fetch_add(1);
+#endif
+}
+
+bool chimePlaying() {
+#if defined(HOMETILES_SPEAKER)
+  return g_chime_active.load() || g_chime_request.load() != kNoChime;
+#else
+  return false;
+#endif
+}
+
+bool outputBusy() {
+#if defined(HOMETILES_SPEAKER)
+  return chimePlaying() || g_play_pending.load() ||
+         static_cast<PublicState>(g_public_state.load()) == PublicState::Playing;
+#else
+  return false;
+#endif
+}
 
 void begin() {
 #if defined(HOMETILES_SPEAKER)
@@ -2060,6 +2216,7 @@ void handleCommandPayload(const uint8_t* payload, size_t length) {
       g_request->live = command.live;
       g_request->lead_ms = command.lead_ms;
       g_request->restart = command.restart;
+      g_request->volume_override = command.timer ? voice_timers::volumePercent() / 100.0f : -1.0f;
       g_play_pending.store(true);
       g_pause_requested.store(false);
       // Playback ends a capture session or a start that has not begun.
@@ -2121,6 +2278,9 @@ void handleCommandPayload(const uint8_t* payload, size_t length) {
 void handleAssistCommandPayload(const uint8_t* payload, size_t length, bool sealed) {
 #if defined(HOMETILES_SPEAKER)
   if (!g_worker || g_shutdown.load() || !g_request_mutex) return;
+  // Voice timers share the Assist topic (voice_timer_contract.h); their
+  // lists are longer than the microphone commands.
+  if (voice_timers::handleCommandPayload(payload, length)) return;
   assist::Command command;
   assist::parseCommand(reinterpret_cast<const char*>(payload), length, &command);
   if (command.status != assist::CommandStatus::Ok) {
@@ -2347,6 +2507,18 @@ uint32_t cameraSyncDelayMs() {
 }
 
 bool micCapability() { return kSupported && g_mic_ready.load(); }
+
+bool micListening() {
+  if (!kSupported) return false;
+  if (g_assist_state.load() == static_cast<uint8_t>(assist::PublicState::Listening)) return true;
+  // The wake word keeps the microphone open too (user 2026-12-08: switched
+  // on, the head showed nothing).
+#if defined(HOMETILES_SPEAKER)
+  return g_mic_enabled.load() && g_mic_ready.load() && activeWakeWords() != 0;
+#else
+  return false;
+#endif
+}
 
 void shutdown(const char* reason) {
 #if defined(HOMETILES_SPEAKER)

@@ -1,4 +1,5 @@
 #include "src/types/camera/picture.h"
+#include "src/devices/hidden_ui_frame.h"
 #include "src/types/media/artwork_scale.h"
 #include "src/types/media/artwork_payload.h"
 #include "src/types/media/content_layout.h"
@@ -6,9 +7,13 @@
 #include "src/types/media/update_schedule.h"
 #include "src/types/media/update_service.h"
 #include "src/types/media/media_position.h"
+#include "src/tiles/runtime/tile_graph_days.h"
 #include "src/types/media/renderer.h"
 #include "src/types/media/state_icon.h"
+#include "src/types/media/state_label.h"
+#include "src/types/media/tile_extras.h"
 #include "src/tiles/runtime/tile_renderer.h"
+#include "src/devices/device.h"
 #include "src/core/json_scan.h"
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/network/bridge/bridge_images.h"
@@ -4149,6 +4154,20 @@ static void queue_media_cover_request(GridType grid_type,
   ref->requested_url_hash = hash;
 }
 
+// Another cover on a tile that is shown: the S3 RGB panels draw that frame
+// hidden and show it at once (like the popups' color step, tile_icon_source
+// show_popup_color_step). Drawn into the shown frame the tile came up in
+// bands (user 2026-12-09; S3 log b746: 458x254 in 5 flushes). A tile of a
+// page kept in the background is not visible and draws nothing.
+static void draw_cover_frame_hidden(lv_obj_t* cover_image) {
+#if defined(DEVICE_HIDDEN_UI_FRAME)
+  if (!cover_image || !lv_obj_is_visible(cover_image)) return;
+  if (DeviceImpl::displayBeginAtomicFrame("media-cover")) hidden_ui_frame_redraw_all();
+#else
+  (void)cover_image;
+#endif
+}
+
 static void process_media_cover_results() {
   if (!g_media_cover_result_queue) return;
 
@@ -4188,6 +4207,7 @@ static void process_media_cover_results() {
     lv_image_dsc_t* old = ref->dsc;
     lv_image_dsc_t* old_popup = ref->popup_dsc;
     lv_image_dsc_t* tile_dsc = make_media_tile_cover_dsc(result.dsc, lv_obj_get_style_width(widgets.cover_clip, LV_PART_MAIN));
+    draw_cover_frame_hidden(widgets.cover_image);
     lv_image_set_src(widgets.cover_image, tile_dsc ? tile_dsc : result.dsc);
     const bool cover_visibility_changed = set_media_cover_visible(widgets, true);
     if (widgets.icon_label) lv_obj_clear_flag(widgets.icon_label, LV_OBJ_FLAG_HIDDEN);
@@ -4284,6 +4304,7 @@ static void update_media_cover(GridType grid_type,
     if (cloned) {
       lv_image_dsc_t* old = ref->dsc;
       lv_image_dsc_t* old_popup = ref->popup_dsc;
+      draw_cover_frame_hidden(widgets.cover_image);
       lv_image_set_src(widgets.cover_image, cloned);
       const bool cover_visibility_changed = set_media_cover_visible(widgets, true);
       if (widgets.icon_label) lv_obj_clear_flag(widgets.icon_label, LV_OBJ_FLAG_HIDDEN);
@@ -4389,6 +4410,7 @@ static bool show_media_cover_pixels(MediaTileWidgets& widgets, uint32_t hash,
 
   lv_image_dsc_t* old = ref->dsc;
   lv_image_dsc_t* old_popup = ref->popup_dsc;
+  draw_cover_frame_hidden(widgets.cover_image);
   lv_image_set_src(widgets.cover_image, dsc);
   const bool cover_visibility_changed = set_media_cover_visible(widgets, true);
   if (widgets.icon_label) lv_obj_clear_flag(widgets.icon_label, LV_OBJ_FLAG_HIDDEN);
@@ -4674,6 +4696,24 @@ void update_media_tile_state(GridType grid_type, uint8_t grid_index, const char*
     if (shown_flags[i]) lv_obj_remove_flag(button, LV_OBJ_FLAG_HIDDEN);
     else lv_obj_add_flag(button, LV_OBJ_FLAG_HIDDEN);
   }
+  // The tile's speaker and three dots (#159, tile_extras.h): what the player
+  // offers in this report.
+  if (widgets.volume_button || widgets.more_button) {
+    media_tile_extras::Report extras;
+    extras.state = state.c_str();
+    extras.has_features = has_features;
+    extras.features = has_features ? static_cast<uint32_t>(lroundf(features)) : 0U;
+    extras.has_volume = widgets.has_media_volume;
+    extras.volume = widgets.media_volume_level;
+    extras.muted = widgets.media_is_muted;
+    String repeat;
+    if (is_json_payload) {
+      extras.has_shuffle = extract_json_bool_field_cstr(payload_start, "shuffle", extras.shuffle);
+      extract_json_string_field_cstr(payload_start, "repeat", repeat);
+    }
+    extras.repeat = repeat.c_str();
+    media_tile_extras::apply(widgets, extras);
+  }
   if (widgets.play_pause_label) {
     String icon = getMdiChar(media_icon_for_state(state));
     if (icon.length()) {
@@ -4736,10 +4776,8 @@ void update_media_tile_state(GridType grid_type, uint8_t grid_index, const char*
   }
   if (title_text_changed) restart_visible_media_text_scroll(widgets.media_title_label);
   if (subtitle_text_changed) restart_visible_media_text_scroll(widgets.media_subtitle_label);
-  if (widgets.state_label) {
-    set_label_text_if_changed(widgets.state_label, "");
-    lv_obj_add_flag(widgets.state_label, LV_OBJ_FLAG_HIDDEN);
-  }
+  // The header's state line beside the disc (renderer.cpp, tile_header.h).
+  if (widgets.state_label) set_label_text_if_changed(widgets.state_label, media_state_label::text(state));
 
   String image_key;
   if (should_update_cover && bridge_pictures_enabled() &&
@@ -4869,6 +4907,8 @@ static void apply_tile_graph_history(const char* target_entity, const char* payl
   // too and replaced it until the next refresh.
   float hours = 24.0f;
   if (extract_json_number_field(json, "hours", hours) && lroundf(hours) != 24) return;
+  // Kept per entity, whichever page is shown (tile_graph_days.h).
+  tile_graph_days::keep(entity_id.c_str(), payload, millis());
 
   // Matching graph tiles on the shown page (TAB0, the active grid) and on
   // an open screensaver (user 2026-10-31).
@@ -5102,6 +5142,8 @@ static bool tile_graph_has_day(const SensorTileWidgets& widgets) {
 constexpr uint32_t kTileGraphRefreshMs = 5UL * 60UL * 1000UL + 5UL * 1000UL;
 constexpr uint32_t kTileGraphRetryMs = 15UL * 1000UL;
 constexpr uint32_t kTileGraphCatchUpGapMs = 300UL;
+// Between the days asked for ahead, for graphs of pages that are not shown.
+constexpr uint32_t kTileGraphAheadGapMs = 1000UL;
 enum : uint8_t { kTileGraphNotDue = 0, kTileGraphDue = 1, kTileGraphMissing = 2 };
 // The graph slots: the shown page's tiles, then an open screensaver's (user
 // 2026-10-31: Sensor graphs on the screensaver too).
@@ -5131,6 +5173,24 @@ static bool tile_graph_slot(uint16_t slot, const Tile*& tile, SensorTileWidgets*
 
 void tile_graph_request_soon() { g_tile_graph_page_shown = true; }
 
+// A graph without its day takes the kept one (tile_graph_days.h): a page
+// shown for the first time or built again has its graphs at once instead of
+// one every 0.3 s. A kept day older than a round is asked for again right
+// away; the graph shows the older day meanwhile.
+void tile_graph_show_kept_days() {
+  const uint32_t now = millis();
+  for (uint16_t i = 0; i < kTileGraphSlots; ++i) {
+    const Tile* tile = nullptr;
+    SensorTileWidgets* widgets = nullptr;
+    if (!tile_graph_slot(i, tile, widgets) || tile_graph_has_day(*widgets)) continue;
+    uint32_t age_ms = 0;
+    const char* kept = tile_graph_days::day(tile->sensor_entity.c_str(), now, age_ms);
+    if (!kept) continue;
+    apply_tile_graph_history(tile->sensor_entity.c_str(), kept);
+    if (age_ms >= kTileGraphRefreshMs) g_tile_graph_due[i] = kTileGraphMissing;
+  }
+}
+
 void tile_graph_service_periodic() {
   if (!networkManager.isMqttConnected()) {
     g_tile_graph_online = false;
@@ -5140,6 +5200,7 @@ void tile_graph_service_periodic() {
   const bool refresh = !g_tile_graph_online || (uint32_t)(now - g_tile_graph_asked_ms) >= kTileGraphRefreshMs;
   const bool retry = g_tile_graph_page_shown || (uint32_t)(now - g_tile_graph_retried_ms) >= kTileGraphRetryMs;
   if (refresh || retry) {
+    tile_graph_show_kept_days();
     // A round far too late (display sleep, a reconnect) catches every graph
     // up like a missing day instead of spreading old graphs over minutes.
     const bool late = refresh && (!g_tile_graph_online ||
@@ -5174,7 +5235,16 @@ void tile_graph_service_periodic() {
     }
     if (pick < 0 && g_tile_graph_due[i] == kTileGraphDue) pick = i;
   }
-  if (pick < 0) return;
+  if (pick < 0) {
+    // Nothing to ask for the shown page: the day of a graph on a page that
+    // is built but not shown, so it is there when the page comes.
+    if (g_tile_graph_sent_ms != 0 && (uint32_t)(now - g_tile_graph_sent_ms) < kTileGraphAheadGapMs) return;
+    if (const char* entity = tile_graph_days::ask_next(now)) {
+      g_tile_graph_sent_ms = now ? now : 1;
+      request_tile_graph_history(entity);
+    }
+    return;
+  }
   const Tile* tile = nullptr;
   SensorTileWidgets* widgets = nullptr;
   if (!tile_graph_slot(static_cast<uint16_t>(pick), tile, widgets)) {

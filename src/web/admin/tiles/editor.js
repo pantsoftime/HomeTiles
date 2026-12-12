@@ -362,6 +362,13 @@
       updateDraft(tab);
       scheduleAutoSave(tab);
     });
+    // The Timer tile's preset length (types/timer/admin.js): all empty is a link tile.
+    for (const [field, key] of [['_timer_hours', 'timerHours'], ['_timer_minutes', 'timerMinutes'],
+                                ['_timer_seconds', 'timerSeconds']]) {
+      bindLive(document.getElementById(prefix + field), 'input', key, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
     bindLive(energyUnitInput, 'input', 'energyUnit', () => { updateEnergyValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energyDecimalsInput, 'input', 'energyDecimals', () => { updateEnergyValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energyValueFontSelect, 'change', 'energyValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
@@ -437,6 +444,12 @@
     bindLive(document.getElementById(prefix + '_cover_value_font'), 'change', 'coverValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     // The Media popup's layout (cover left or centred); the tile looks the same.
     bindLive(document.getElementById(prefix + '_media_layout'), 'change', 'mediaLayout', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    // The Media tile's extra controls (#159): the preview shows them.
+    for (const field of ['media_volume', 'media_more']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
     bindLive(coverSelect, 'change', 'coverEntity', () => {
       maybeFillTitleFromEntity(tab, '_cover_entity');
       updateTilePreview(tab);

@@ -37,10 +37,18 @@ const MqttTopicRegistry::TopicDescriptor MqttTopicRegistry::kDescriptors[] = {
   {TopicKey::ASSIST_STAT, TopicDomain::State, "assist"},
   {TopicKey::ASSIST_AUDIO_STAT, TopicDomain::State, "assist_audio"},
   {TopicKey::ASSIST_WAKE_STAT, TopicDomain::State, "assist_wake"},
+  {TopicKey::ASSIST_TIMER_STAT, TopicDomain::State, "assist_timer"},
+  {TopicKey::MESSAGES_CMND, TopicDomain::Command, "messages"},
+  {TopicKey::MESSAGES_STAT, TopicDomain::State, "messages"},
   {TopicKey::DISPLAY_THEME_CMND, TopicDomain::Command, "display_theme"},
   {TopicKey::DISPLAY_THEME_STAT, TopicDomain::State, "display_theme"},
   {TopicKey::DISPLAY_ROTATION_CMND, TopicDomain::Command, "display_rotation"},
   {TopicKey::DISPLAY_ROTATION_STAT, TopicDomain::State, "display_rotation"},
+  {TopicKey::SCREENSAVER_CMND, TopicDomain::Command, "screensaver"},
+  {TopicKey::SCREENSAVER_AFTER_CMND, TopicDomain::Command, "screensaver_after"},
+  {TopicKey::SCREENSAVER_AFTER_STAT, TopicDomain::State, "screensaver_after"},
+  {TopicKey::HOME_AFTER_CMND, TopicDomain::Command, "home_after"},
+  {TopicKey::HOME_AFTER_STAT, TopicDomain::State, "home_after"},
 };
 
 void MqttTopicRegistry::begin(const TopicSettings& settings) {

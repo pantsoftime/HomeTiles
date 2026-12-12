@@ -14,6 +14,7 @@
 #include <esp_cache.h>
 #include <esp_heap_caps.h>
 #include <esp_ldo_regulator.h>
+#include <esp_timer.h>
 #include <esp_lcd_panel_ops.h>
 #include <esp_lcd_panel_vendor.h>
 #include <esp_lcd_mipi_dsi.h>
@@ -27,6 +28,7 @@
 #include "src/devices/common/p4_dsi_ui_ppa.h"
 #include "src/devices/common/p4_dsi_camera_presenter.h"
 #include "src/devices/common/p4_dsi_cpu_rotate.h"
+#include "src/devices/common/p4_dsi_refresh_sync.h"
 #include "src/devices/common/touch_one_euro.h"
 #include "src/devices/guition_jc8012p4a1_v2/vendor/displays_config.h"
 #include "src/devices/guition_jc8012p4a1_v2/vendor/gsl3680_touch.h"
@@ -126,6 +128,9 @@ bool IRAM_ATTR on_color_trans_done(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_eve
 }
 
 bool IRAM_ATTR on_refresh_done(esp_lcd_panel_handle_t, esp_lcd_dpi_panel_event_data_t*, void*) {
+  // When the panel read its frame: the waits before narrow writes
+  // (p4_dsi_readout.h).
+  p4_dsi_readout::noteRefresh();
   if (!g_refresh_done) {
     return false;
   }
@@ -432,11 +437,19 @@ bool write_physical_to_panel(int32_t x, int32_t y, int32_t w, int32_t h, const u
     return false;
   }
 
+  // A narrow area (a dragged control) waits until the panel's read-out is
+  // clear of its rows (p4_dsi_readout.h); full-width bands go at once. A
+  // frame drawn out of sight is not read by the panel.
+  const bool narrow = p4_dsi_readout::narrow(w, panel_w);
+  if (narrow && !g_camera_presenter.hiddenUi()) p4_dsi_readout::beforeWrite(y, h);
+  const uint32_t copy_start_us = micros();
   copy_rect_to_fb(fb, x, y, w, h, data);
   mark_dirty_rect(x, y, w, h);
   g_camera_presenter.noteUiWrite(x, y, w, h, false);
+  if (narrow) p4_dsi_readout::afterWrite(h, micros() - copy_start_us);
   return true;
 }
+
 
 bool draw_landscape_area(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
   if (!data || w <= 0 || h <= 0) {
@@ -479,9 +492,15 @@ bool draw_landscape_area(int32_t x, int32_t y, int32_t w, int32_t h, const uint1
   // (p4_dsi_cpu_rotate.h) instead of through the PSRAM rotate buffer.
   if (g_panel_fb_ready) {
     if (uint16_t* fb = panel_fb()) {
+      // A small area waits until the panel's read-out is clear of its rows
+      // (p4_dsi_readout.h), before the turn: turned pixels lie in the cache,
+      // and lines the cache gives up early reach the framebuffer early.
+      if (!g_camera_presenter.hiddenUi()) p4_dsi_readout::beforeWrite(dst_y, dst_h);
+      const uint32_t copy_start_us = micros();
       p4_dsi_cpu_rotate::rotate_into(fb, display_cfg.width, dst_x, dst_y, w, h,
                                      data, (g_rotation & 0x02) != 0);
       flush_framebuffer_rect(fb, dst_x, dst_y, dst_w, dst_h);
+      p4_dsi_readout::afterWrite(dst_h, micros() - copy_start_us);
       mark_dirty_rect(dst_x, dst_y, dst_w, dst_h);
       g_camera_presenter.noteUiWrite(dst_x, dst_y, dst_w, dst_h, false);
       return true;
@@ -758,11 +777,26 @@ bool init_display() {
   return true;
 }
 
+// The upright layout's wide bands: the PPA copies them into the framebuffer
+// like it turns the landscape ones. The CPU copy of a full upright frame took
+// 62-87 ms against 6-7 ms plus 15 ms of waiting in landscape (V2 b756
+// FrameProbe "flush", user 2026-12-09). False: not upright, or a small area
+// the CPU copies (drawUpright).
+bool draw_upright_band(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
+  if (!g_camera_presenter.upright()) return false;
+  return g_ui_ppa.rotate(g_camera_presenter, display_cfg.width, display_cfg.height,
+                         x, y, w, h, data, g_rotation, true) == p4_dsi_ui_ppa::Result::Drawn;
+}
+
 // A band's PPA rotation runs on while LVGL walks the next band
-// (display_flush_gate.h). Only the landscape PPA path: the upright layout and
-// the CPU rotation of small areas stay synchronous in displayPushPixels().
+// (display_flush_gate.h), in the upright layout its PPA copy. The CPU's work
+// on small areas stays synchronous in displayPushPixels().
 bool async_rotate_begin(int32_t x, int32_t y, int32_t w, int32_t h, const uint16_t* data) {
-  if (!data || w <= 0 || h <= 0 || g_camera_presenter.upright()) return false;
+  if (!data || w <= 0 || h <= 0) return false;
+  if (g_camera_presenter.upright()) {
+    return g_ui_ppa.rotateBegin(g_camera_presenter, display_cfg.width, display_cfg.height,
+                                x, y, w, h, data, g_rotation, true) == p4_dsi_ui_ppa::Result::Drawn;
+  }
   const int32_t logical_w = display_cfg.height;
   const int32_t logical_h = display_cfg.width;
   if (x < 0 || y < 0 || (x + w) > logical_w || (y + h) > logical_h) return false;
@@ -857,6 +891,8 @@ bool DeviceGuitionJC8012P4A1V2::ppaCooldownActive() {
 
 void DeviceGuitionJC8012P4A1V2::displayPushPixels(int32_t x, int32_t y, int32_t w, int32_t h,
                                          const uint16_t* data) {
+  // The upright layout's wide bands go through the PPA.
+  if (draw_upright_band(x, y, w, h, data)) return;
   // The upright layout: straight into the panel (the shared way).
   if (g_camera_presenter.upright()) {
     g_camera_presenter.drawUpright(x, y, w, h, data, g_rotation);
@@ -1126,7 +1162,15 @@ void DeviceGuitionJC8012P4A1V2::displayPowerSaveOff() {
   displayWake();
 }
 
+// The last flush of a frame (display_manager commit_display_if_last): a frame
+// drawn out of sight is shown now.
 void DeviceGuitionJC8012P4A1V2::displayWaitDisplay() {
+  if (g_panel_fb_ready) g_camera_presenter.showHiddenUi();
+}
+
+bool DeviceGuitionJC8012P4A1V2::displayBeginAtomicFrame(const char* reason) {
+  (void)reason;
+  return g_panel_fb_ready && g_camera_presenter.beginHiddenUi();
 }
 
 void DeviceGuitionJC8012P4A1V2::prepareForRestart() {

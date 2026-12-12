@@ -136,7 +136,7 @@ for (const marker of [
   'LV_EVENT_RELEASED, this);',
   'static_cast<lv_obj_t*>(lv_event_get_param(event));',
   'if (object == self->tab_panels[tab])',
-  'if (!started_on_home && !over_preview) return;',
+  'if (!started_on_home && !over_preview && !over_status) return;',
   'settings_gesture_pressed_object_event_cb',
   'LV_EVENT_PRESSING, self);',
   'LV_EVENT_DELETE, self);',
@@ -312,8 +312,8 @@ if (renderer.includes('setSettingsGestureStyle') || manager.includes('settings_g
   throw new Error('The Settings PIN popup must not take the color, icon or title of the Settings tile');
 }
 requireMarker(renderer, 'uiManager.requestSettingsAccess();', 'Settings navigation gate');
-requireMarker(read('src/ui/tabs/tiles/home_bar.cpp'),
-              'void on_gear(lv_event_t*) { uiManager.requestSettingsAccess(); }', 'Head gear gate');
+requireMarker(read('src/ui/status/status_menu.cpp'),
+              'void on_settings(lv_event_t*) {\n  close();\n  uiManager.requestSettingsAccess();\n}', 'Status card gear gate');
 requireMarker(renderer,
               'uiManager.requestFolderAccess(data->target_folder_id, data->title,',
               'Folder navigation gate');

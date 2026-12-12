@@ -3,6 +3,7 @@
 #include "src/ui/popups/camera/camera_popup.h"
 #include "src/ui/navigation/view_navigation.h"
 #include "src/ui/popups/light/light_popup.h"
+#include "src/tiles/runtime/tile_icon_source.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
 #include "src/ui/popups/weather/weather_popup.h"
 #include "src/ui/popups/energy/energy_popup.h"
@@ -669,6 +670,10 @@ static void update_live_accent_visuals(LightPopupContext* ctx,
     const uint32_t now = millis();
     if (ctx->accent_ms && now - ctx->accent_ms < kAccentDragMs) return;
     ctx->accent_ms = now;
+  } else {
+    // A release: tile and card take the choice at once (never under a
+    // finger: recoloring the card redraws the whole popup).
+    tile_icon_source::preview_popup_tile_icon(icon_rgb);
   }
   if (ctx->icon_label && !ctx->keep_icon_white) {
     // Exactly the power button's color (tone_color::light_icon).
@@ -854,11 +859,11 @@ static void update_brightness_fill(LightPopupContext* ctx) {
 }
 
 // The brightness handle line: the popup card's color, like the handle line
-// of the tile without "Ausfuellen" (its card). The popup is never filled, so
-// it shows that tile's colors, not a filled tile's (#130, user 2026-10-26).
+// of the tile on its card.
 static lv_color_t brightness_dash_color(const LightPopupContext* ctx) { return popup_surface::card(ctx->card_bg); }
 
 static void on_brightness_slider_draw(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (lv_event_get_code(e) != LV_EVENT_DRAW_MAIN) return;
   LightPopupContext* ctx =
       static_cast<LightPopupContext*>(lv_event_get_user_data(e));
@@ -1329,6 +1334,7 @@ static void flush_pending_final_publish(LightPopupContext* ctx) {
 }
 
 static void final_publish_timer_cb(lv_timer_t* timer) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx =
       static_cast<LightPopupContext*>(lv_timer_get_user_data(timer));
   if (!ctx) return;
@@ -1383,6 +1389,7 @@ static void commit_popup_state(LightPopupContext* ctx) {
 }
 
 static void live_publish_timer_cb(lv_timer_t* timer) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx =
       static_cast<LightPopupContext*>(lv_timer_get_user_data(timer));
   if (!ctx) return;
@@ -1836,7 +1843,7 @@ static void apply_card_color(LightPopupContext* ctx, uint32_t bg_color) {
 // While open, the popup follows its tile's current background (a rules tint
 // that changes with the entity state); tile_icon_source calls this.
 void light_popup_follow_tile_color(uint32_t bg_color) {
-  const ui_theme::SurfaceScope popup_scope = popup_surface::theme_scope();
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx = g_light_popup_ctx;
   if (!ctx || !ctx->card || lv_obj_has_flag(ctx->card, LV_OBJ_FLAG_HIDDEN)) return;
   const uint32_t color = popup_surface::card_or_default(bg_color);
@@ -1963,6 +1970,7 @@ static void apply_init_to_context(LightPopupContext* ctx, const LightPopupInit& 
 }
 
 static void on_power_button_click(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   LightPopupContext* ctx = static_cast<LightPopupContext*>(lv_event_get_user_data(e));
   if (!ctx || ctx->suppress_events || !ctx->available) return;
@@ -2004,6 +2012,7 @@ static void apply_switch_slider_point(LightPopupContext* ctx, const lv_point_t& 
 }
 
 static void on_switch_slider_event(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx = static_cast<LightPopupContext*>(lv_event_get_user_data(e));
   if (!ctx || ctx->suppress_events || !ctx->available ||
       !is_simple_switch_popup(ctx)) {
@@ -2037,16 +2046,19 @@ static void on_switch_slider_event(lv_event_t* e) {
 }
 
 static void on_mode_brightness_click(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   set_mode(static_cast<LightPopupContext*>(lv_event_get_user_data(e)), LightPopupMode::Brightness);
 }
 
 static void on_mode_color_click(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   set_mode(static_cast<LightPopupContext*>(lv_event_get_user_data(e)), LightPopupMode::Color);
 }
 
 static void on_mode_temperature_click(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
   set_mode(static_cast<LightPopupContext*>(lv_event_get_user_data(e)), LightPopupMode::Temperature);
 }
@@ -2182,6 +2194,7 @@ static void note_slider_movement(LightPopupContext* ctx, const lv_point_t& point
 }
 
 static void on_brightness_track_event(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx = static_cast<LightPopupContext*>(lv_event_get_user_data(e));
   if (!ctx || ctx->suppress_events || !ctx->available ||
       !ctx->supports_brightness) {
@@ -2265,6 +2278,7 @@ static void apply_temperature_point(LightPopupContext* ctx, const lv_point_t& po
 }
 
 static void on_temp_track_event(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx = static_cast<LightPopupContext*>(lv_event_get_user_data(e));
   if (!ctx || ctx->suppress_events || !ctx->available ||
       !ctx->supports_temperature) {
@@ -2386,6 +2400,7 @@ static void apply_color_field_point(LightPopupContext* ctx,
 }
 
 static void on_color_field_event(lv_event_t* e) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   LightPopupContext* ctx = static_cast<LightPopupContext*>(lv_event_get_user_data(e));
   if (!ctx || ctx->suppress_events || !ctx->available ||
       !ctx->color_field_ready) {
@@ -2451,6 +2466,7 @@ lv_color_t light_color_from_temperature_kelvin(uint16_t kelvin) {
 }
 
 static void finish_light_popup_open(const LightPopupInit& init) {
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (!g_light_popup_ctx) return;
   apply_init_to_context(g_light_popup_ctx, init);
 }
@@ -2467,7 +2483,7 @@ static void prepare_light_popup_open(const LightPopupInit& init) {
 }
 
 void show_light_popup(const LightPopupInit& init) {
-  const ui_theme::SurfaceScope popup_scope = popup_surface::theme_scope();
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   hide_pin_popup();
   hide_camera_popup();
   if (!init.entity_id.length()) return;
@@ -2631,7 +2647,7 @@ void show_light_popup(const LightPopupInit& init) {
 // State updates never recolor the card: the popup keeps the background of
 // the tile it was opened from, so init.bg_color is ignored here.
 void update_light_popup(const LightPopupInit& init) {
-  const ui_theme::SurfaceScope popup_scope = popup_surface::theme_scope();
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   if (!g_light_popup_ctx || !g_light_popup_ctx->overlay || !g_light_popup_ctx->card) return;
   if (!g_light_popup_ctx->entity_id.length()) return;
   if (!g_light_popup_ctx->entity_id.equalsIgnoreCase(init.entity_id)) return;

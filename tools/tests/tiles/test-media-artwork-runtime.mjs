@@ -5,6 +5,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {cppFunctionDefinitions} from '../../lib/cpp-source.mjs';
 import {lvglHost} from '../../lib/lvgl-host.mjs';
+import {bridgeCoverEdgeHost, mediaTileExtrasHost} from '../../lib/media-tile-host.mjs';
 import {ruleIconSource} from '../../lib/rule-icon-source.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -14,6 +15,11 @@ const fn = name => {
   const matches = cppFunctionDefinitions(runtime).filter(f => f.name === name);
   assert(matches.length, name); return matches.map(f => f.source).join('\n');
 };
+// A shown tile's new cover is drawn in the hidden frame on the S3 RGB panels:
+// every place that sets the cover asks for it first (S3 b746: bands on the tile).
+assert.equal(runtime.split('draw_cover_frame_hidden(widgets.cover_image);').length - 1, 3);
+assert.ok(fn('draw_cover_frame_hidden').includes('if (!cover_image || !lv_obj_is_visible(cover_image)) return;') &&
+  fn('draw_cover_frame_hidden').includes('if (DeviceImpl::displayBeginAtomicFrame("media-cover")) hidden_ui_frame_redraw_all();'));
 const host = await lvglHost(root);
 if (!host) { console.log('SKIP: Media artwork regression needs LVGL and a C++ compiler'); process.exit(0); }
 const out = path.join(root, 'build/tests/media-artwork-runtime'); fs.mkdirSync(out, {recursive: true});
@@ -77,11 +83,13 @@ ${fn('find_decoded_media_cover_sibling')}
 // "From cover": every cover change reports its color to the card.
 namespace tile_icon_source{int cover_reports=0;void set_cover_color(lv_obj_t*,bool,uint32_t){++cover_reports;}}
 ${fn('report_media_cover_color')}
+${fn('draw_cover_frame_hidden')}
 ${fn('set_media_cover_visible')}
 ${fn('media_cover_has_hidden_ancestor')}
 // Only decoding/network I/O are injected. Use actual layout and the exact
 // profile's HTTPS policy so state_fast/full updates expose cover flicker.
 ${read('src/types/media/tile_layout.h').replace(/^#include.*$/gm,'').replace('#pragma once','')}
+${bridgeCoverEdgeHost()}
 ${read('src/types/media/content_layout.cpp').replace(/^#include.*$/gm,'')}
 uint32_t fnv1a_hash(const char*s){uint32_t h=2166136261u;while(*s){h^=uint8_t(*s++);h*=16777619u;}return h;}
 lv_image_dsc_t* source_image(int w=240,int h=240,int stride=0){if(!stride)stride=w*2;auto*d=static_cast<lv_image_dsc_t*>(tracked_malloc(sizeof(lv_image_dsc_t)));assert(d);*d={};d->header.magic=LV_IMAGE_HEADER_MAGIC;d->header.cf=LV_COLOR_FORMAT_RGB565_SWAPPED;d->header.w=w;d->header.h=h;d->header.stride=stride;d->data_size=stride*h;d->data=static_cast<uint8_t*>(heap_caps_malloc(d->data_size,3));assert(d->data);for(int y=0;y<h;++y)for(int x=0;x<w;++x){uint16_t v=y*w+x;memcpy(const_cast<uint8_t*>(d->data)+y*stride+2*x,&v,2);}return d;}
@@ -112,7 +120,7 @@ void update_media_popup_cover(const char*,const lv_image_dsc_t*d,uint32_t){popup
 void media_popup_note_state(const String&,const char*){}
 ${fn('process_media_cover_results')}
 ${['extract_json_string_field_cstr','extract_json_number_field_cstr','extract_json_bool_field_cstr','decode_basic_json_escapes','media_first_non_empty','media_text_same','sanitize_media_display_text','set_label_text_if_changed','set_label_long_mode_if_changed','restart_visible_media_text_scroll','media_icon_for_state'].map(fn).join('\n')}
-String media_empty_title_label(const String&){return "No playback";}String getMdiChar(const String&s){return s;}
+String media_empty_title_label(const String&){return "No playback";}namespace media_state_label{const char*text(const String&s){static String last;last=s;return last.c_str();}}String getMdiChar(const String&s){return s;}
 int popup_refreshes=0;
 void update_media_popup_from_widgets(GridType,uint8_t,MediaTileWidgets&,const String& =String()){++popup_refreshes;}
 // The Bridge's pictures (bridge_images.h) and the link switch.
@@ -132,6 +140,7 @@ using TileType=int;constexpr int TILE_MEDIA=7;struct Tile{TileType type=TILE_MED
 const Tile* tile_renderer_get_tile_config(GridType,uint8_t){return &test_tile;}String media_tile_icon_name(const Tile&){return "speaker";}
 #include "src/tiles/config/tile_icon_colors.h"
 ${ruleIconSource(root)}
+${mediaTileExtrasHost(root)}
 ${fn('update_media_tile_state')}
 ${runtime.match(/struct MediaUpdate \{[\s\S]*?\n};/)[0]}
 constexpr int MEDIA_QUEUE_SIZE=24;MediaUpdate g_media_queue[24];uint8_t g_media_head=0,g_media_tail=0;

@@ -186,7 +186,9 @@
     // Home's head always shows its circle: no "No icon" there, nor for a
     // rule, whose Automatic keeps the tile's own icon.
     // A Camera tile's entry has both, like a tile (types/camera/admin.js).
-    const none = (open.rule && !open.entry) || (!open.entry && document.getElementById(open.tab + '_tile_icon')?.dataset.autoIcon)
+    // A message rule's icon (data-icon-always): Automatic or an icon, like Home.
+    const none = (open.rule && !open.entry) || open.button?.dataset.iconAlways ||
+      (!open.entry && document.getElementById(open.tab + '_tile_icon')?.dataset.autoIcon)
       ? '' : choice('none', 'cancel', t('iconPickerNone'), t('iconPickerNoneHint'));
     let html = open.query ? '' : '<div class="icon-picker-choices' + (none ? '' : ' single') + '">' +
       choice('', open.entry ? open.button.dataset.iconAuto : tileAutomaticIcon(open.tab), t('iconPickerAuto'),
@@ -277,7 +279,13 @@
     pop.classList.remove('sheet');
     const across = row.getBoundingClientRect();
     const own = open.rule && !open.entry ? open.button.getBoundingClientRect() : across;
-    const rect = { left: across.left, width: across.width, top: own.top, bottom: own.bottom };
+    // Never wider than the tile panel's list (user 2026-12-09: across a
+    // whole settings card it was far too wide): in a wider row it ends at
+    // its button's right edge.
+    const width = Math.min(across.width, 440);
+    const edge = open.button ? open.button.getBoundingClientRect().right : across.right;
+    const left = width < across.width ? Math.max(across.left, Math.min(edge, across.right) - width) : across.left;
+    const rect = { left, width, top: own.top, bottom: own.bottom };
     const below = window.innerHeight - rect.bottom - 12;
     const above = rect.top - 12;
     const up = below < 300 && above > below;

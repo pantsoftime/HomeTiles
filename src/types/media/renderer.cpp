@@ -3,6 +3,7 @@
 #include "src/types/media/renderer.h"
 #include "src/types/media/content_layout.h"
 #include "src/types/media/playing_bars.h"
+#include "src/types/media/tile_extras.h"
 #include "src/types/media/tile_layout.h"
 #include "src/core/power/power_manager.h"
 #include "src/ui/popups/popup_shell.h"
@@ -18,6 +19,7 @@
 #include "src/tiles/runtime/tile_icon_disc.h"
 #include "src/tiles/runtime/tile_renderer_fonts.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
+#include "src/tiles/runtime/tile_header.h"
 #include "src/ui/shared/tone_color.h"
 #include "src/ui/popups/media/media_popup.h"
 
@@ -397,8 +399,8 @@ lv_obj_t* render_media_tile(lv_obj_t* parent,
   ui_surface_style::apply_radius(card, tile_layout::scale_480(22), 0);
   lv_obj_set_style_border_width(card, 0, 0);
   lv_obj_set_style_shadow_width(card, 0, 0);
-  lv_obj_set_style_pad_hor(card, tile_layout::scale_480(20), 0);
-  lv_obj_set_style_pad_ver(card, tile_layout::scale_480(24), 0);
+  lv_obj_set_style_pad_hor(card, media_tile::kPadH, 0);
+  lv_obj_set_style_pad_ver(card, media_tile::kPadV, 0);
   lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
   disable_pressed_button_animation(card);
 
@@ -478,19 +480,16 @@ lv_obj_t* render_media_tile(lv_obj_t* parent,
   }
   if (!title_text.length()) title_text = "Media";
 
-  lv_obj_t* title_label = lv_label_create(card);
-  if (title_label) {
-    set_label_style(title_label, lv_color_hex(ui_theme::text()),
-                    tile_layout::header_title_font());
-    lv_label_set_long_mode(title_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(title_label, LV_PCT(70));
-    lv_obj_set_style_text_align(title_label, LV_TEXT_ALIGN_RIGHT, 0);
-    hometiles_title::tile(title_label, title_text.c_str(), true);
-    lv_obj_align(title_label, LV_ALIGN_TOP_RIGHT,
-                 tile_layout::scale_480(4),
-                 tile_layout::scale_480(4));
-    enable_event_bubble(title_label);
-  }
+  // The shared header (tile_header.h) like the Switch tile's: the name and
+  // the player's state ("Playing", media_state_text) beside the disc (user
+  // 2026-12-10, #156/#169). The state shows "--" until the first state.
+  Tile head = tile;
+  head.title = title_text;
+  const tile_header::Header header = tile_header::create(card, head, false, 0);
+  lv_obj_t* title_label = header.title;
+  lv_obj_t* state_label = header.state;
+  if (title_label) enable_event_bubble(title_label);
+  if (state_label) enable_event_bubble(state_label);
   // After the title exists, so the disc can lift the whole header.
   if (icon_label) tile_icon_disc::add_round(card, icon_label);
 
@@ -527,20 +526,6 @@ lv_obj_t* render_media_tile(lv_obj_t* parent,
   }
 
   lv_obj_t* bars = create_media_bars(card, icon_label);
-
-  lv_obj_t* state_label = lv_label_create(card);
-  if (state_label) {
-    set_label_style(state_label, lv_color_hex(0xB7C1D6), FONT_SMALL);
-    lv_label_set_long_mode(state_label, LV_LABEL_LONG_DOT);
-    lv_obj_set_width(state_label, LV_PCT(72));
-    lv_obj_set_style_text_align(state_label, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_text(state_label, "");
-    lv_obj_align(state_label, LV_ALIGN_BOTTOM_RIGHT,
-                 tile_layout::scale_480(4),
-                 tile_layout::scale_480(4));
-    lv_obj_add_flag(state_label, LV_OBJ_FLAG_HIDDEN);
-    enable_event_bubble(state_label);
-  }
 
   if (tile.sensor_entity.length()) {
     previous_label = create_media_control_button(card,
@@ -591,6 +576,10 @@ lv_obj_t* render_media_tile(lv_obj_t* parent,
     target[index].media_position = 0.0f;
     target[index].media_duration = 0.0f;
     target[index].media_position_received_ms = 0;
+    // The speaker and the three dots the tile's options ask for (#159); their
+    // press fill like previous and next.
+    media_tile_extras::build(card, tile, target[index]);
+    if (target[index].volume_button || target[index].more_button) tile_icon_source::refresh_controls(card);
     set_media_cover_text_layout(target[index], false);
   }
 

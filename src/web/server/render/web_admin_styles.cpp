@@ -14,6 +14,7 @@
 #include "src/ui/shared/ui_surface_style.h"
 #include "src/ui/screensaver/screensaver_tile_shadow.h"
 #include "src/ui/tabs/settings/settings_style.h"
+#include "src/ui/shared/place_head.h"
 #include "src/ui/tabs/tiles/home_bar.h"
 
 namespace {
@@ -348,11 +349,16 @@ void appendPreviewScaleVars(String& html, const char* selector = ":root", bool p
   emit_exact("tile-header-title-top",
              tile_layout::scale_480(24) + tile_layout::scale_480(4) + header.shift);
   emit_exact("tile-header-title-right", tile_layout::scale_480(20) - tile_layout::scale_480(4));
+  // The title beside the corner disc (tile_header::corner_title): the top of
+  // its single line with the panel's whole-pixel halves, so the preview's
+  // baseline lands where the panel's does.
+  emit_scaled("corner-title-top", tile_icon_disc::inset() + header.disc / 2 -
+                                      lv_font_get_line_height(tile_layout::header_title_font()) / 2);
   emit_scaled("tile-header-icon-top", tile_layout::scale_480(24) + header.icon_top);
   emit_scaled("tile-header-icon-left", tile_layout::scale_480(20) + header.icon_side);
   // The title's distance to the end of its pill over a Camera tile's picture
   // (types/camera/picture.cpp show_head).
-  emit_scaled("camera-title-pad", tile_layout::scale_480(12));
+  emit_scaled("camera-title-pad", tile_layout::scale_480(16));  // camera_picture::kTitlePad
 #if defined(DEVICE_LAYOUT_1024X600)
   emit("value-dy", 23);
 #elif defined(DEVICE_LAYOUT_480X480)
@@ -579,14 +585,21 @@ static void appendHeadBarVars(String& html) {
   emit_scaled("head-time-w", head.time_w);
   emit_scaled("head-line", head.line);
   emit_scaled("head-time-line", head.time_line);
-  // The head font's size (popup_layout::headerTitleFont), the time's
-  // (home_bar::time_font) and the icons'.
-#if defined(DEVICE_LAYOUT_1024X600) || defined(DEVICE_LAYOUT_480X480)
-  emit_scaled("head-font", 16);
+  // The name's font size (home_bar::name_font), the time's
+  // (home_bar::time_font), the way back's (home_bar::back_font) and the
+  // icons'.
+#if defined(DEVICE_LAYOUT_1024X600)
+  emit_scaled("head-font", 20);
   emit_scaled("head-time-font", 20);
+  emit_scaled("head-back-font", 16);
+#elif defined(DEVICE_LAYOUT_480X480)
+  emit_scaled("head-font", 20);
+  emit_scaled("head-time-font", 20);
+  emit_scaled("head-back-font", 14);
 #else
-  emit_scaled("head-font", 24);
+  emit_scaled("head-font", 28);
   emit_scaled("head-time-font", 32);
+  emit_scaled("head-back-font", 20);
 #endif
   emit_scaled("head-icon", kPreviewIconSize);
   // The page dots (home_bar::dot_sizes, dot_color).
@@ -594,6 +607,18 @@ static void appendHeadBarVars(String& html) {
   emit_scaled("head-dot", dots.dot);
   emit_scaled("head-dot-active", dots.active);
   emit_scaled("head-dot-gap", dots.gap);
+  // Their place under the name (home_bar::nav_places).
+  const home_bar::NavPlaces places = home_bar::nav_places();
+  emit_scaled("head-dots-y", places.dots_y);
+  // The name's top over the dots or the way back (its baseline is the same
+  // for both, home_bar::nav_places).
+  emit_scaled("head-name-y", places.name_base - (head.line - place_head::name_font()->base_line));
+  // A folder's way back under its name (home_bar::create_back_pill).
+  emit_scaled("head-back-y", places.back_y);
+  emit_scaled("head-back-h", places.back_h);
+  emit_scaled("head-back-x", head.title_x - popup_layout::scale(4));
+  emit_scaled("head-back-text-x", popup_layout::scale(28));
+  emit_scaled("head-back-pad", popup_layout::scale(14));
   char color[48];
   snprintf(color, sizeof(color), "--head-disc-color:#%06X;",
            static_cast<unsigned>(settings_style::tone(ui_theme::light() ? ui_theme::screen() : tileDefaultBgColor(),

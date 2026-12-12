@@ -1788,6 +1788,14 @@ const char* readFolderPlaces(JsonObjectConst places, const TileGridConfig& grid,
       if (candidate.type != TILE_EMPTY && candidate.view_id == view) tile = &candidate;
     }
     if (!tile) continue;  // deleted meanwhile
+    // A page's folder tile is not on a bar layout's Home (applyLayoutPlaces):
+    // its place is neither checked nor kept, and the save removes it. A stale
+    // one (an export from v0.9.9 carried a page tile's old place under another
+    // tile) stopped every import with "Tile overlaps".
+    if (pages && tile->type == TILE_FOLDER &&
+        std::find(pages->begin(), pages->end(), getNavigateTargetId(*tile)) != pages->end()) {
+      continue;
+    }
     const bool inside = grid_layout::inside(screen, place.col, place.row, place.span_w, place.span_h);
     // The sizes the type allows (tile_geometry::supported without the
     // classic grid's bounds: the upright screen has more rows).
@@ -1974,6 +1982,8 @@ void WebAdminServer::handleSaveLayouts() {
     const bool home_pages = layout != grid_layout::Layout::kClassic && folder_id == TileConfig::rootFolderId();
     if (const char* error = readFolderPlaces(folder.value().as<JsonObjectConst>(), *grid, screen,
                                              home_pages ? &pages : nullptr, places)) {
+      Serial.printf("[WebAdmin] Layout %s refused: %s in folder %u\n", grid_layout::key(layout), error,
+                    static_cast<unsigned>(folder_id));
       sendJsonError(server, 409, error);
       return;
     }
@@ -1982,6 +1992,7 @@ void WebAdminServer::handleSaveLayouts() {
         std::any_of(places.begin(), places.end(), [&](const LayoutPlace& place) {
           return place.inside && place.place.row < screensaver_places::first_row(layout) - 0.001f;
         })) {
+      Serial.printf("[WebAdmin] Layout %s refused: a screensaver tile above its rows\n", grid_layout::key(layout));
       sendJsonError(server, 409, "Invalid place");
       return;
     }

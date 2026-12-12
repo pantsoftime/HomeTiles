@@ -370,6 +370,12 @@ String HaBridgeConfig::buildJsonPayload(const char* device_id,
   // Home Assistant's theme select and rotation select (the rotation's steps
   // come with its retained state, mqttPublishDeviceSettings).
   json += ",\"display_theme\":true,\"display_rotation\":true";
+  // The status card shows Home Assistant's messages (panel_messages.h): the
+  // Bridge creates the panel's notify entity.
+  json += ",\"messages\":true";
+  // Home Assistant's Screensaver switch and its two times (#176): the Bridge
+  // creates them for this panel.
+  json += ",\"screensaver_control\":true";
   json += "}";
   if (data.has_editable_lists) {
     json += ",\"numbers\":";

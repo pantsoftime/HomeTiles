@@ -60,6 +60,11 @@ const boards = [
   {define: 'DEVICE_GUITION_JC1060P470C_V2', dir: 'guition_jc1060p470c_v2', sensor: 'ov02c10',
    flag: 'device_guition_jc1060p470c_v2.h', driver: 'device_guition_jc1060p470c_v2.cpp', ldo: literalLdo,
    accessor: 'DeviceGuitionJC1060P470CV2::sharedI2cBus()', owner: sharedBus('DeviceGuitionJC1060P470CV2')},
+  {define: 'DEVICE_GUITION_JC1060P470C_V3', dir: 'guition_jc1060p470c_v3', sensor: 'ov02c10',
+   flag: 'device_guition_jc1060p470c_v3.h',
+   driver: 'device_guition_jc1060p470c_v3.cpp', ldo: literalLdo,
+   accessor: 'DeviceGuitionJC1060P470CV3::sharedI2cBus()', owner: sharedBus('DeviceGuitionJC1060P470CV3'),
+   orientationConfirmed: true},
   // Guition's demo turns the frame 270 degrees onto the portrait panel.
   {define: 'DEVICE_GUITION_JC4880P443_PORTRAIT', dir: 'guition_jc4880p443_portrait', sensor: 'ov02c10',
    flag: 'profile.h', driver: 'device_guition_jc4880p443_portrait.cpp', ldo: literalLdo, quarterTurn: 'true',
@@ -109,11 +114,14 @@ for (const board of boards) {
     `${label}: camera_select.h entry`);
 
   // Board file guards, as on the existing boards.
-  assert.ok(header.indexOf('#include "src/video/local_camera/camera_select.h"') < header.indexOf(`#if ${guard}`),
+  const expectedBoardGuard = new RegExp(`#if ${escape(guard)}\\n`);
+  assert.ok(header.indexOf('#include "src/video/local_camera/camera_select.h"') < header.search(expectedBoardGuard),
     `${label}: the guard needs camera_select.h first`);
   for (const text of [header, cpp]) {
-    assert.match(text, new RegExp(`#if ${escape(guard)}\\n`), `${label}: board guard`);
-    assert.match(text.trimEnd(), new RegExp(`#endif  // ${escape(guard)}$`), `${label}: board guard end`);
+    assert.match(text, expectedBoardGuard, `${label}: board guard`);
+    if (!board.sharedV2CameraProfile) {
+      assert.match(text.trimEnd(), new RegExp(`#endif  // ${escape(guard)}$`), `${label}: board guard end`);
+    }
   }
   assert.match(header, new RegExp(`#include "src/video/local_camera/sensors/${board.sensor}/${board.sensor}_sensor\\.h"`));
   assert.match(header, new RegExp(`using Sensor = ${board.sensor}::Sensor;`), `${label}: sensor driver`);
@@ -123,7 +131,9 @@ for (const board of boards) {
   const expected = [...referenceMode[board.sensor]];
   if (board.quarterTurn) expected[kQuarterTurnField] = board.quarterTurn;
   assert.deepEqual(modeFields(header), expected, `${label}: kMode`);
-  assert.match(header, /orientation pending hardware check/, `${label}: unproven orientation is marked`);
+  if (!board.orientationConfirmed) {
+    assert.match(header, /orientation pending hardware check/, `${label}: unproven orientation is marked`);
+  }
 
   // The existing board bus: never create, reset or delete a bus.
   assert.doesNotMatch(maskCpp(cpp), /i2c_new_master_bus|i2c_del_master_bus|i2c_master_bus_reset|i2c_master_bus_add_device/,
@@ -145,8 +155,9 @@ for (const board of boards) {
 
   // Capability flag follows the build, never a literal true.
   const flag = read(`${base}/${board.flag}`);
-  assert.ok(flag.indexOf('#include "src/devices/device_select.h"') !== -1 &&
-    flag.indexOf('#include "src/devices/device_select.h"') < flag.indexOf('#if defined(HOMETILES_LOCAL_CAMERA)'),
+  const selectionInclude = '#include "src/devices/device_select.h"';
+  assert.ok(flag.indexOf(selectionInclude) !== -1 &&
+    flag.indexOf(selectionInclude) < flag.indexOf('#if defined(HOMETILES_LOCAL_CAMERA)'),
     `${label}: the capability sees HOMETILES_LOCAL_CAMERA`);
   assert.match(flag, /#if defined\(HOMETILES_LOCAL_CAMERA\)\ninline constexpr bool kBuiltinCamera = true;\n#else\ninline constexpr bool kBuiltinCamera = false;\n#endif/);
   assert.match(flag, /Device::Capabilities\{(?:(?:true|false), ){6}kBuiltinCamera\}/, `${label}: capability`);
@@ -176,7 +187,8 @@ assert.match(read('src/devices/waveshare_touch_lcd_5/board.h'),
 
 // --- Profiles without a proven camera never get the capture path -----------
 const neverCamera = ['DEVICE_GUITION_JC1060P470C', 'DEVICE_GUITION_ESP32_4848S040',
-  'DEVICE_GOLDEN_SECURITY_GS_T3E_V2',
+  'DEVICE_GOLDEN_SECURITY_GS_T3E_V2', 'DEVICE_GOLDEN_SECURITY_GS_T3E_V24', 'DEVICE_BTT_PANDA_TOUCH',
+  'DEVICE_PANLEE_ZX3D95CE01S',
   'DEVICE_WAVESHARE_S3_TOUCH_LCD_4', 'DEVICE_WAVESHARE_S3_TOUCH_LCD_4B',
   'DEVICE_LAYOUT_TEST_1024X600', 'DEVICE_LAYOUT_TEST_480X480'];
 for (const define of neverCamera) {
@@ -184,7 +196,8 @@ for (const define of neverCamera) {
   assert.ok(!cameraSelect.includes(`defined(${define})`), `${define} has no camera board`);
 }
 for (const dir of ['guition_jc1060p470c', 'guition_esp32_4848s040', 'waveshare_s3_touch_lcd_4',
-                   'waveshare_s3_touch_lcd_4b', 'golden_security_gs_t3e_v2']) {
+                   'waveshare_s3_touch_lcd_4b', 'golden_security_gs_t3e_v2',
+                   'golden_security_gs_t3e_v24', 'panlee_zx3d95ce01s']) {
   assert.ok(!exists(`src/devices/${dir}/local_camera_board.h`) && !exists(`src/devices/${dir}/local_camera_board.cpp`),
     `${dir} has no camera board file`);
   for (const file of fs.readdirSync(path.join(root, 'src/devices', dir)).filter(name => name.endsWith('.h'))) {
@@ -193,7 +206,10 @@ for (const dir of ['guition_jc1060p470c', 'guition_esp32_4848s040', 'waveshare_s
 }
 
 // Every device target is classified, so a new profile cannot slip in untested.
-const cameraBoards = ['DEVICE_WAVESHARE_TOUCH_LCD_8', 'DEVICE_M5STACKS_TAB5', ...boards.map(board => board.define)];
+// The Tab5 (SC202CS) and the CrowPanel 10.1 (SC2336, test-crowpanel-local-camera)
+// bring their own sensor driver and SCCB transport.
+const cameraBoards = ['DEVICE_WAVESHARE_TOUCH_LCD_8', 'DEVICE_M5STACKS_TAB5', 'DEVICE_ELECROW_CROWPANEL_10_1',
+  ...boards.map(board => board.define)];
 const targets = [...deviceSelect.slice(0, deviceSelect.indexOf('#error "Select only one device target."'))
   .matchAll(/defined\((DEVICE_\w+)\)/g)].map(match => match[1]).filter(name => name.startsWith('DEVICE_'));
 const uniqueTargets = [...new Set(targets)].filter(name => !['DEVICE_TAB5', 'DEVICE_WAVESHARE_WIFI6_TOUCH_LCD_8'].includes(name));
@@ -207,7 +223,8 @@ if (cc) {
     '#if defined(HOMETILES_LOCAL_CAMERA)', 'LOCAL_CAMERA_ON HOMETILES_LOCAL_CAMERA_BOARD', '#endif',
     '#if defined(HOMETILES_CAMERA_SENSOR_OV5647)', 'SENSOR_ov5647', '#endif',
     '#if defined(HOMETILES_CAMERA_SENSOR_OV02C10)', 'SENSOR_ov02c10', '#endif',
-    '#if defined(HOMETILES_CAMERA_SENSOR_SC202CS)', 'SENSOR_sc202cs', '#endif', ''].join('\n');
+    '#if defined(HOMETILES_CAMERA_SENSOR_SC202CS)', 'SENSOR_sc202cs', '#endif',
+    '#if defined(HOMETILES_CAMERA_SENSOR_SC2336)', 'SENSOR_sc2336', '#endif', ''].join('\n');
   for (const define of uniqueTargets) {
     for (const beta of [false, true]) {
       const result = spawnSync(cc, ['-E', '-P', '-x', 'c++', '-DHOMETILES_CI_TARGET', `-D${define}`,

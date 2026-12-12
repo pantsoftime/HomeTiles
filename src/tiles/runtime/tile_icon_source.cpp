@@ -1,10 +1,12 @@
 #include "src/tiles/runtime/tile_icon_source.h"
+#include "src/devices/hidden_ui_frame.h"
 #include "src/ui/shared/tone_color.h"
 
 #include <ArduinoJson.h>
 
 #include "src/core/config/config_manager.h"
 #include "src/core/i18n/i18n.h"
+#include "src/devices/device.h"
 #include "src/network/bridge/ha_bridge_config.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/config/tile_icon_colors.h"
@@ -160,7 +162,61 @@ constexpr lv_style_selector_t kCoverStore = tile_icon_disc::kCardCoverStore;
 constexpr int kPopupSourceDepth = 5;
 lv_obj_t* g_popup_source[kPopupSourceDepth] = {};
 
+// A tile color that changed while a finger was down: the open popup takes it
+// at the release (follow_open_popup).
+bool g_popup_color_waits = false;
+uint32_t g_popup_color_waiting = 0;
+lv_timer_t* g_popup_color_timer = nullptr;
+// After the popup showed its own choice on the tile (preview_popup_tile_icon)
+// the tile's states wait this long: Home Assistant still reports the steps of
+// the drag, and each would recolor the whole popup once more. As long as the
+// Light popup holds back remote states itself (kRemoteBlockMs).
+constexpr uint32_t kPopupPreviewHoldMs = 3000;
+uint32_t g_popup_preview_ms = 0;
+bool g_popup_preview_held = false;
+
+// An open popup changes its card color in kPopupFadeSteps steps. One: on the
+// S3 a step costs about 120 ms (65 ms drawing, the rest waiting for the panel
+// to show the hidden frame), and two were too long (user 2026-12-09, b740).
+constexpr uint8_t kPopupFadeSteps = 1;
+// Home Assistant reports a chosen color back one count off (3e4816 shown,
+// 3e4815 reported, S3 log b740): no reason to redraw the whole popup.
+constexpr int kPopupSameColorStep = 8;
+constexpr uint32_t kPopupFadeTickMs = 20;
+lv_timer_t* g_popup_fade_timer = nullptr;
+uint32_t g_popup_fade_from = 0;
+uint32_t g_popup_fade_to = 0;
+uint8_t g_popup_fade_step = 0;
+bool g_popup_fading = false;
+// The card color the open popup shows now (0 = the theme's neutral card).
+uint32_t g_popup_shown = 0;
+
+bool nearly_same_color(uint32_t a, uint32_t b) {
+  if (a == b) return true;
+  if (!a || !b) return false;  // 0 is the theme's neutral card, not black
+  for (int shift = 0; shift < 24; shift += 8) {
+    const int diff = static_cast<int>((a >> shift) & 0xFF) - static_cast<int>((b >> shift) & 0xFF);
+    if (diff > kPopupSameColorStep || diff < -kPopupSameColorStep) return false;
+  }
+  return true;
+}
+
+void stop_popup_fade() {
+  g_popup_fading = false;
+  if (g_popup_fade_timer) lv_timer_pause(g_popup_fade_timer);
+}
+
+// The color a popup opens with: later changes fade from it.
+uint32_t popup_opens_with(uint32_t rgb) {
+  stop_popup_fade();
+  g_popup_shown = rgb;
+  return rgb;
+}
+
 void remember_popup_source(lv_obj_t* obj) {
+  g_popup_color_waits = false;
+  g_popup_preview_held = false;
+  stop_popup_fade();
   for (int i = 0; i < kPopupSourceDepth; ++i) {
     g_popup_source[i] = obj;
     obj = obj ? lv_obj_get_parent(obj) : nullptr;
@@ -289,6 +345,35 @@ void show_fill(lv_obj_t* card, lv_obj_t* disc) {
 }
 
 void follow_open_popup(lv_obj_t* card);
+void send_popup_color(uint32_t color);
+
+bool pointer_down() {
+  for (lv_indev_t* indev = lv_indev_get_next(nullptr); indev; indev = lv_indev_get_next(indev)) {
+    if (lv_indev_get_type(indev) == LV_INDEV_TYPE_POINTER && lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool preview_held() {
+  if (g_popup_preview_held && lv_tick_elaps(g_popup_preview_ms) >= kPopupPreviewHoldMs) g_popup_preview_held = false;
+  return g_popup_preview_held;
+}
+
+void watch_waiting_popup_color();
+
+void send_waiting_popup_color(lv_timer_t* timer) {
+  if (pointer_down() || preview_held()) return;
+  lv_timer_pause(timer);
+  if (!g_popup_color_waits) return;
+  g_popup_color_waits = false;
+  if (!popup_shell_active()) return;
+  // One line per late color: it shows whether Home Assistant's final color
+  // differs from the popup's own choice.
+  Serial.printf("[PopupColor] %06lx after waiting\n", static_cast<unsigned long>(g_popup_color_waiting));
+  send_popup_color(g_popup_color_waiting);
+}
 
 // Disc opacity and glow follow the (tinted) background, and so do the
 // card-colored cut-outs (the Media play glyph, tile_icon_disc::mark_cutout):
@@ -318,6 +403,17 @@ void on_icon_color(lv_obj_t* disc) {
   refresh_discs(card);
 }
 
+// The surface a popup on `obj`'s card draws with (popup_surface::g_open_surface):
+// a filled tile's rules (kJewel), else the theme.
+int8_t popup_surface_of(lv_obj_t* obj) {
+  return tile_surface::find(obj) == tile_surface::kJewel ? ui_theme::kDarkTintedSurface : ui_theme::kThemeSurface;
+}
+
+// The surface the open popup takes with the color it fades to: its tile can
+// get or lose its fill while it is open (a light switched in the Light
+// popup, the light theme's filled tile turns white).
+int8_t g_popup_surface_to = ui_theme::kThemeSurface;
+
 // An open popup of this card takes the card's current background.
 void follow_open_popup(lv_obj_t* card) {
   if (!card || !popup_shell_active()) return;
@@ -330,6 +426,95 @@ void follow_open_popup(lv_obj_t* card) {
   for (lv_obj_t* source : g_popup_source) opened_here = opened_here || source == card;
   if (!opened_here) return;
   const uint32_t color = lv_color_to_u32(lv_obj_get_style_bg_color(card, LV_PART_MAIN)) & 0xFFFFFF;
+  g_popup_surface_to = popup_surface_of(card);
+  // Recoloring the card redraws the whole popup. Under a finger (a slider
+  // dragged in the popup changes its light's color on every step) that would
+  // stall the drag, so the newest color waits for the release.
+  if (pointer_down() || preview_held()) {
+    g_popup_color_waits = true;
+    g_popup_color_waiting = color;
+    watch_waiting_popup_color();
+    return;
+  }
+  g_popup_color_waits = false;
+  send_popup_color(color);
+}
+
+void watch_waiting_popup_color() {
+  if (!g_popup_color_timer) g_popup_color_timer = lv_timer_create(send_waiting_popup_color, 30, nullptr);
+  if (g_popup_color_timer) lv_timer_resume(g_popup_color_timer);
+}
+
+void paint_popup_color(uint32_t color);
+
+// One step of the way, drawn before the next one is due. Boards with a hidden
+// frame (device_select.h) draw it whole out of sight and show it at once, like
+// a screensaver slide: no bands of old and new color (user 2026-12-09, photo
+// of the stripes on the S3; the V2 built the card up in 26 pieces).
+void show_popup_color_step(uint32_t color) {
+#if defined(DEVICE_HIDDEN_UI_FRAME)
+  const bool hidden_frame = DeviceImpl::displayBeginAtomicFrame("popup-color");
+  if (hidden_frame) hidden_ui_frame_redraw_all();
+#endif
+  paint_popup_color(color);
+  lv_refr_now(nullptr);
+}
+
+void step_popup_fade(lv_timer_t* timer) {
+  (void)timer;
+  if (!g_popup_fading) return;
+  if (!popup_shell_active()) {
+    stop_popup_fade();
+    return;
+  }
+  // A finger comes first: the rest of the way waits for its release
+  // (follow_open_popup's rule), and goes on from the color shown now.
+  if (pointer_down()) {
+    stop_popup_fade();
+    g_popup_color_waits = true;
+    g_popup_color_waiting = g_popup_fade_to;
+    watch_waiting_popup_color();
+    return;
+  }
+  ++g_popup_fade_step;
+  if (g_popup_fade_step >= kPopupFadeSteps) {
+    stop_popup_fade();
+    show_popup_color_step(g_popup_fade_to);
+    return;
+  }
+  const ui_theme::SurfaceScope popup_scope = popup_surface::theme_scope();
+  const lv_color_t from = lv_color_hex(popup_surface::card_or_default(g_popup_fade_from));
+  const lv_color_t to = lv_color_hex(popup_surface::card_or_default(g_popup_fade_to));
+  const uint8_t part = static_cast<uint8_t>(g_popup_fade_step * 255U / kPopupFadeSteps);
+  const uint32_t mixed = lv_color_to_u32(lv_color_mix(to, from, part)) & 0xFFFFFF;
+  // 0 means the neutral card to the popups; black one step away is the same to the eye.
+  show_popup_color_step(mixed ? mixed : 0x000001);
+}
+
+// The open popup goes to this card color in steps (kPopupFadeSteps).
+void send_popup_color(uint32_t color) {
+  if (nearly_same_color(color, g_popup_fading ? g_popup_fade_to : g_popup_shown)) return;
+  g_popup_fade_from = g_popup_shown;
+  g_popup_fade_to = color;
+  g_popup_fade_step = 0;
+  g_popup_fading = true;
+  if (!g_popup_fade_timer) g_popup_fade_timer = lv_timer_create(step_popup_fade, kPopupFadeTickMs, nullptr);
+  if (!g_popup_fade_timer) {
+    stop_popup_fade();
+    paint_popup_color(color);
+    return;
+  }
+  lv_timer_resume(g_popup_fade_timer);
+}
+
+void paint_popup_color(uint32_t color) {
+  g_popup_shown = color;
+  // The new surface lands with the last step's color, before the popups
+  // apply it: their texts and controls follow it (popup_surface::scope).
+  if (!g_popup_fading && g_popup_surface_to != popup_surface::g_open_surface) {
+    popup_surface::g_open_surface = g_popup_surface_to;
+    popup_follow_open_surface();
+  }
   climate_popup_follow_tile_color(color);
   light_popup_follow_tile_color(color);
   cover_popup_follow_tile_color(color);
@@ -371,8 +556,8 @@ void apply_card_background(lv_obj_t* card, uint32_t rgb) {
 // The surface a popup draws with when `obj` (a tile) opens it
 // (popup_surface::g_open_surface): a filled tile's rules, else the theme.
 void set_open_popup_surface(lv_obj_t* obj) {
-  popup_surface::g_open_surface = tile_surface::find(obj) == tile_surface::kJewel ? ui_theme::kDarkTintedSurface
-                                                                                   : ui_theme::kThemeSurface;
+  popup_surface::g_open_surface = popup_surface_of(obj);
+  g_popup_surface_to = popup_surface::g_open_surface;
   popup_surface::g_open_screen = tile_screen::of(obj);
   popup_follow_screen();
 }
@@ -663,6 +848,28 @@ void pass_popup_disc(lv_obj_t* obj, bool popup_shows_tile_color) {
 }
 }  // namespace
 
+void preview_popup_tile_icon(uint32_t rgb) {
+  lv_obj_t* disc = g_popup_disc;
+  if (!disc || !tile_icon_disc::is_disc(disc)) return;
+  lv_obj_t* icon = tile_icon_disc::icon_of(disc);
+  if (!icon) return;
+  // The popup's own choice passes at once; the tile's states wait after it.
+  g_popup_preview_held = false;
+  tile_icon_disc::set_icon_color(icon, lv_color_hex(rgb & 0xFFFFFF));
+  // Home Assistant may have reported this very color while the finger still
+  // rested on it: the tile has it already, so the icon did not change and the
+  // color still waits. It is the choice, so it passes now too (user
+  // 2026-12-09: the card sometimes changed seconds later).
+  if (g_popup_color_waits && !pointer_down()) {
+    g_popup_color_waits = false;
+    Serial.printf("[PopupColor] %06lx at the release (reported under the finger)\n",
+                  static_cast<unsigned long>(g_popup_color_waiting));
+    send_popup_color(g_popup_color_waiting);
+  }
+  g_popup_preview_ms = lv_tick_get();
+  g_popup_preview_held = true;
+}
+
 void recolor_surface(lv_obj_t* root, int8_t from, int8_t to) {
   if (!root || from == to) return;
   recolor_roles(root, ui_theme::roles_of(from), ui_theme::roles_of(to), 0, 16);
@@ -672,6 +879,7 @@ void forget_popup_source(lv_obj_t* obj) {
   // Light, Climate and Cover popups keep the neutral card: the theme, of the
   // tile's screen.
   popup_surface::g_open_surface = ui_theme::kThemeSurface;
+  g_popup_surface_to = ui_theme::kThemeSurface;
   popup_surface::g_open_screen = tile_screen::of(obj);
   popup_follow_screen();
   remember_popup_source(nullptr);
@@ -708,6 +916,7 @@ bool popup_tile_circle(uint32_t rgb, uint32_t& circle, uint8_t& opa, uint32_t& i
 
 void open_popup_without_tile() {
   popup_surface::g_open_surface = ui_theme::kThemeSurface;
+  g_popup_surface_to = ui_theme::kThemeSurface;
   popup_surface::g_open_screen = -1;
   popup_follow_screen();
   set_popup_disc(nullptr);
@@ -727,21 +936,37 @@ uint32_t popup_background(lv_obj_t* obj, uint32_t fallback) {
   const uint8_t tile_side = tile_surface::find(obj);
   const int8_t surface = tile_surface::theme_of(tile_side);
   if (tile_side != tile_surface::kJewel && surface >= 0 && (surface == 1) != ui_theme::theme_light()) {
-    return ui_theme::popup_card();
+    return popup_opens_with(ui_theme::popup_card());
   }
   for (int depth = 0; obj && depth < 4; ++depth, obj = lv_obj_get_parent(obj)) {
     lv_style_value_t value;
     if (lv_obj_get_local_style_prop(obj, LV_STYLE_BG_COLOR, &value, kTintStore) != LV_STYLE_RES_FOUND) continue;
     if (lv_obj_get_local_style_prop(obj, LV_STYLE_BG_COLOR, &value, LV_PART_MAIN | LV_STATE_DEFAULT) !=
         LV_STYLE_RES_FOUND) {
-      return fallback;
+      return popup_opens_with(fallback);
     }
-    return lv_color_to_u32(value.color) & 0xFFFFFF;
+    return popup_opens_with(lv_color_to_u32(value.color) & 0xFFFFFF);
   }
-  return fallback;
+  return popup_opens_with(fallback);
+}
+
+tone_color::Fill control_fill(lv_obj_t* card, bool pressed) {
+  const ui_theme::SurfaceScope surface_scope = tile_surface::scope(card);
+  // The controls take the circle's color whenever "Circle in icon color"
+  // tints it, in every tile color (user 2026-10-01): on Global and Custom
+  // cards the From icon circle (tile_icon_disc::circle_card). Without the
+  // option, or with a white, grey or black icon, the neutral step.
+  lv_obj_t* disc = find_disc(card);
+  const uint32_t rgb = disc_icon_rgb(disc);
+  const bool tinted = disc && tile_icon_disc::glow_of(disc) && tile_icon_disc::icon_color_tints(rgb);
+  // Like the circle (tile_icon_disc::disc_fill): the light theme's tile
+  // fill, else the steps.
+  return tile_icon_disc::tile_fill(card, tile_icon_disc::card_state_color(card, pressed), rgb, tinted, pressed,
+                                   tile_icon_disc::see_through(card), ui_surface_style::icon_glow_percent());
 }
 
 namespace {
+
 // Styles a card's controls from its resting and pressed color.
 void style_controls(lv_obj_t* card) {
   const ui_theme::SurfaceScope surface_scope = tile_surface::scope(card);
@@ -757,27 +982,13 @@ void style_controls(lv_obj_t* card) {
     const bool press = tile_icon_disc::is_control(obj);
     if (!press && !tile_icon_disc::is_surface(obj)) return;
     if (!known) {
-      // The controls take the circle's color whenever "Circle in icon color"
-      // tints it, in every tile color (user 2026-10-01): on Global and Custom
-      // cards the From icon circle (tile_icon_disc::circle_card). Without
-      // the option, or with a white, grey or black icon, the neutral step.
       known = true;
-      lv_obj_t* disc = find_disc(card);
-      const uint32_t rgb = disc_icon_rgb(disc);
-      const bool tinted = disc && tile_icon_disc::glow_of(disc) && tile_icon_disc::icon_color_tints(rgb);
       see_through = tile_icon_disc::see_through(card);
-      const uint8_t percent = ui_surface_style::icon_glow_percent();
-      const uint32_t rest_card = tile_icon_disc::card_state_color(card, false);
-      const uint32_t down_card = tile_icon_disc::card_state_color(card, true);
-      // Like the circle (tile_icon_disc::disc_fill): the light theme's tile
-      // fill, else the steps.
-      const tone_color::Fill fill = tile_icon_disc::tile_fill(card, rest_card, rgb, tinted, false, see_through,
-                                                              percent);
+      const tone_color::Fill fill = control_fill(card, false);
       color = lv_color_hex(fill.control_color);
       raised = lv_color_hex(fill.raised_color);
       // A resting surface keeps its step above the pressed card too.
-      surface_pressed =
-          tile_icon_disc::tile_fill(card, down_card, rgb, tinted, true, see_through, percent).control_color;
+      surface_pressed = control_fill(card, true).control_color;
     }
     const bool on_surface = press && tile_icon_disc::is_surface(lv_obj_get_parent(obj));
     ui_surface_style::apply_control_fill(obj, on_surface ? raised : color,

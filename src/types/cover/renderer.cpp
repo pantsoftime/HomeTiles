@@ -666,7 +666,7 @@ lv_obj_t* render_cover_tile(lv_obj_t* parent, int col, int row,
 
   if (header) {
     // The shared header (tile_header.h) like the Switch tile: title and
-    // state beside the disc; from 1.5 rows the title top right and the state
+    // state beside the disc; from 1.5 rows the title alone beside it and the state
     // at the chosen Sensor value size centered between the disc and the bar.
     const bool tall = !compact && tile.span_h > 1.0f;
     const tile_header::Header text = tile_header::create(card, tile, tall, level_bar::box(tile).top);
@@ -705,18 +705,7 @@ lv_obj_t* render_cover_tile(lv_obj_t* parent, int col, int row,
     }
   }
 
-  if (!header && tile.title.length()) {
-    widget.title_label = lv_label_create(card);
-    set_label_style(widget.title_label, lv_color_hex(ui_theme::text()),
-                    tile_layout::header_title_font());
-    lv_obj_set_width(widget.title_label, LV_PCT(70));
-    lv_obj_set_style_text_align(widget.title_label, LV_TEXT_ALIGN_RIGHT, 0);
-    lv_label_set_long_mode(widget.title_label, LV_LABEL_LONG_DOT);
-    hometiles_title::tile(widget.title_label, tile.title.c_str(), true);
-    lv_obj_align(widget.title_label, LV_ALIGN_TOP_RIGHT,
-                 tile_layout::scale_480(4),
-                 tile_layout::scale_480(4));
-  }
+  if (!header && tile.title.length()) widget.title_label = tile_header::corner_title(card, tile, tile.title.c_str());
   if (!header) {
     // After the title exists, so the disc can lift the whole header.
     if (widget.icon_label) tile_icon_disc::add_round(card, widget.icon_label);
@@ -758,10 +747,11 @@ lv_obj_t* render_cover_tile(lv_obj_t* parent, int col, int row,
               tile_renderer_get_tile_config(data->grid_type, data->index);
           CoverPopupInit init = popup_init(data->grid_type, data->index);
           if (!tile || !init.entity_id.length()) return;
-          // By design the popup keeps the global tile color and does not follow
-          // the tile (tile_icon_source::forget_popup_source); icon and circle match it.
+          // The popup inherits the tile background, including a rules tint, and
+          // follows it while open (between touches, tile_icon_source).
           init.bg_color = tileDefaultBgColor();
-          tile_icon_source::forget_popup_source(static_cast<lv_obj_t*>(lv_event_get_current_target(event)));
+          init.bg_color = tile_icon_source::popup_background(
+              static_cast<lv_obj_t*>(lv_event_get_current_target(event)), init.bg_color);
           finish_press_before_popup(event);
           show_cover_popup(init);
         },

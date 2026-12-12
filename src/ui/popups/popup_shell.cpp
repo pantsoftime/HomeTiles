@@ -108,7 +108,8 @@ lv_area_t shell_outer_area() {
 // The popup's pieces: the opaque frame without its rounded corners, its top
 // and bottom edge between the corners, the four corner squares and the
 // shadow's strips around it.
-constexpr int kShellPieces = 11;
+constexpr int kFramePieces = 7;
+constexpr int kShellPieces = kFramePieces + 4;
 int shell_pieces(lv_area_t* out) {
   lv_area_t frame;
   lv_obj_get_coords(shell.frame, &frame);
@@ -121,7 +122,7 @@ int shell_pieces(lv_area_t* out) {
   out[4] = {frame.x2 - r + 1, frame.y1, frame.x2, frame.y1 + r - 1};
   out[5] = {frame.x1, frame.y2 - r + 1, frame.x1 + r - 1, frame.y2};
   out[6] = {frame.x2 - r + 1, frame.y2 - r + 1, frame.x2, frame.y2};
-  return 7 + area_without(shell_outer_area(), frame, out + 7);
+  return kFramePieces + area_without(shell_outer_area(), frame, out + kFramePieces);
 }
 
 // Just before LVGL draws (its dirty areas joined), every dirty area reaching
@@ -179,8 +180,16 @@ void cut_at_popup(lv_event_t* event) {
       }
     }
   }
-  // The popup top to bottom, before anything beside it.
-  std::sort(inside, inside + in, [](const Part& l, const Part& r) { return l.area.y1 < r.area.y1; });
+  // The popup top to bottom, before anything beside it; the shadow's strips
+  // after the frame. A full-height popup's side strips start at its top row
+  // too: sorted by row alone they were drawn between the head and the body,
+  // and the head stood alone for 10 ms longer (V2 b725: head strip at 18 ms,
+  // strips at 29 and 34 ms, body from 37 ms).
+  std::sort(inside, inside + in, [](const Part& l, const Part& r) {
+    const bool l_shadow = l.piece >= kFramePieces, r_shadow = r.piece >= kFramePieces;
+    if (l_shadow != r_shadow) return r_shadow;
+    return l.area.y1 < r.area.y1;
+  });
   if (in + out > LV_INV_BUF_SIZE) return;
   display->inv_p = 0;
   for (uint32_t k = 0; k < in; ++k) display->inv_areas[display->inv_p++] = inside[k].area;
@@ -459,11 +468,14 @@ tone_color::Fill header_fill(const HeaderDisc& options, uint32_t card, uint32_t 
     return tone_color::tile_fill(card, over, tinted, ui_surface_style::icon_glow_percent());
   }
   // The circle of the tile color "From icon" like on the tiles
-  // (tile_icon_disc::circle_card): only a popup that shows that tile color
-  // computes it for its own card; every other one for the card "From icon"
-  // gives at the opening tile's strength (its default for another tile
-  // color), exactly the tile's circle.
-  const uint32_t circle_card = tinted && !options.from_icon && tone_color::g_from_icon_card
+  // (tile_icon_disc::circle_card): computed for the card "From icon" gives
+  // this icon at the opening tile's strength (its default for another tile
+  // color), exactly the tile's circle. A popup that shows that tile color
+  // has this card at rest; while a color is dragged its card still is the
+  // old one, and a circle computed for that one had the old card's
+  // lightness until the release (S3 log b746: red on the green card 8d251c,
+  // on its own card 6f0000).
+  const uint32_t circle_card = tinted && tone_color::g_from_icon_card
                                    ? tone_color::g_from_icon_card(rgb, false, options.tile_tint)
                                    : card;
   return tone_color::fill(circle_card, rgb, tinted, ui_surface_style::icon_glow_percent());
@@ -657,6 +669,10 @@ void popup_follow_surface(lv_obj_t* root) {
   SurfaceMark* mark = find_mark(root);
   if (!mark) mark = add_mark(root, -1);
   if (mark) follow_mark(*mark, wanted_surface());
+}
+
+void popup_follow_open_surface() {
+  if (shell.active && shell.active->body) popup_follow_surface(shell.active->body);
 }
 
 void popup_follow_screen() {
@@ -860,13 +876,19 @@ void popup_shell_control_raised_fill(uint32_t card_rgb, uint32_t icon_rgb, lv_co
 void popup_shell_follow_tile_color(uint32_t color) {
   if (!shell.active || !shell.active->body) return;
   const lv_color_t value = lv_color_hex(color);
-  if (lv_color_eq(lv_obj_get_style_bg_color(shell.active->body, LV_PART_MAIN), value)) return;
-  lv_obj_set_style_bg_color(shell.active->body, value, 0);
-  // The tile behind the popup was recolored and marked first, and the frame
-  // takes the color only on the next sync. Drawn in that order, the tile's
-  // part under the popup showed a flat square in the new color until the
-  // popup's bands reached it (V2 video, cover change). As on opening, the
-  // frame is marked now and drawn first (cut_at_popup).
+  // Body and frame are checked apart: the Light and Climate popups color
+  // their body themselves just before this call, and a return on "the body
+  // has it already" left the frame to the next sync (S3 log b743).
+  if (!lv_color_eq(lv_obj_get_style_bg_color(shell.active->body, LV_PART_MAIN), value))
+    lv_obj_set_style_bg_color(shell.active->body, value, 0);
+  if (lv_color_eq(lv_obj_get_style_bg_color(shell.frame, LV_PART_MAIN), value)) return;
+  // The frame takes the color with the body, not on the next sync: left to
+  // the sync, the frame changed one loop later and the whole popup was drawn
+  // a second time, on the S3 visibly band by band right after the hidden
+  // color frame (S3 log b742: two screen-sized areas from sync_popup_shell
+  // after every color step). Setting it also marks the frame, which is drawn
+  // first (cut_at_popup), so the recolored tile behind never shows through.
+  lv_obj_set_style_bg_color(shell.frame, value, 0);
   lv_obj_invalidate(shell.frame);
 }
 

@@ -6,6 +6,119 @@
 namespace i18n {
 
 struct Strings {
+  // Voice timers (timer_ui.h): the Timers popup's title, the name of a timer
+  // without one, the alert card's title for it, its "Expired, set for 10:00"
+  // line (%s = the timer's length), "Eggs is done too" (%s = the other
+  // timer's name), the card's Stop and +1 min buttons, a paused timer's
+  // state, a preset tile's Start, a running preset's "of 7:00" (%s = its
+  // length) and a preset ("5 min", %d = minutes).
+  const char* timers_title;
+  const char* timer_default_name;
+  const char* timer_done_title;
+  const char* timer_set_for;
+  const char* timer_done_too;
+  const char* timer_stop;
+  const char* timer_add_minute;
+  const char* timer_paused_name;  // "%s, paused": a paused timer's name
+  const char* timer_start;
+  const char* timer_of_length;
+  const char* timer_minutes;
+  // Timer tile (types/timer): the Web Admin's "Length:" of a preset tile,
+  // and the words that pick the tile's icon from a timer's name
+  // (timer_icons.h: "icon=word, word; icon=word", lower case, '!' = the
+  // whole word).
+  const char* timer_length;
+  // A timer without a name: "15 min timer" (%s = its length).
+  const char* timer_unnamed;
+  const char* timer_icon_words;
+  // The status card (status_menu.h): its name, its empty list, and the Timer
+  // tab's length fields ("hh", "mm", "ss").
+  const char* status_title;
+  const char* status_empty;
+  // The status card's rows while the microphone records and the built-in camera streams: name and state.
+  const char* status_mic_title;
+  const char* status_mic_listening;
+  const char* status_camera_title;
+  const char* status_camera_running;
+  // The Web Admin's Settings page "Notifications" (message_settings.h): where messages come from, the panel's own rules, sound and attention.
+  const char* notify_title;
+  const char* notify_sources_title;
+  const char* notify_source_panel;
+  const char* notify_source_panel_note;
+  const char* notify_source_ha;
+  const char* notify_source_ha_note;
+  const char* notify_rules_title;
+  const char* notify_rule_add;
+  const char* notify_rules_note;
+  const char* notify_rule_entity;
+  const char* notify_rule_when;
+  const char* notify_when_is;
+  const char* notify_when_not;
+  const char* notify_when_above;
+  const char* notify_when_below;
+  const char* notify_rule_value;
+  const char* notify_rule_text;
+  const char* notify_rule_icon;
+  const char* notify_rule_color;
+  const char* notify_rule_fill;
+  // The rule editor's two parts: what makes the message come, how it looks.
+  const char* notify_rule_group_when;
+  const char* notify_rule_group_message;
+  const char* notify_rule_test;
+  const char* notify_rule_delay;
+  const char* notify_delay_now;
+  // %d = a number above one.
+  const char* notify_minutes;
+  const char* notify_seconds;
+  const char* notify_rule_sound;
+  const char* notify_rule_save;
+  // What a rule does (Web Admin rule card): the group's heading, the view's
+  // block and fields, and the card head's words for a rule's view and for a
+  // rule without a message.
+  const char* notify_rule_group_then;
+  const char* notify_rule_open;
+  const char* notify_rule_chime_default;
+  const char* notify_rule_open_what;
+  const char* notify_rule_close;
+  const char* notify_rule_close_never;
+  const char* notify_rule_opens;
+  const char* notify_rule_no_message;
+  const char* notify_sound_title;
+  const char* notify_sound_enable;
+  const char* notify_sound_note;
+  const char* notify_chime;
+  // The sounds in timer_chime.h order.
+  const char* notify_chime_rising;
+  const char* notify_chime_kitchen;
+  const char* notify_chime_bell;
+  const char* notify_chime_marimba;
+  const char* notify_chime_westminster;
+  const char* notify_listen;
+  const char* notify_volume;
+  const char* notify_quiet_from;
+  const char* notify_quiet_to;
+  const char* notify_quiet_note;
+  const char* notify_attention_title;
+  const char* notify_shake;
+  const char* notify_shake_every;
+  const char* notify_wake;
+  const char* notify_current_title;
+  const char* notify_test;
+  // The test message's text on the panel.
+  const char* notify_test_text;
+  const char* notify_clear;
+  const char* notify_source_rule;
+  const char* notify_rule_edit;
+  const char* notify_remove;
+  const char* timer_field_hours;
+  const char* timer_field_minutes;
+  const char* timer_field_seconds;
+  // A message's age on the status card: "just now", "%d min ago", "%d h ago",
+  // "%d d ago".
+  const char* message_age_now;
+  const char* message_age_minutes;
+  const char* message_age_hours;
+  const char* message_age_days;
   const char* code;
   const char* html_lang;
   const char* language_label;
@@ -512,6 +625,10 @@ struct Strings {
   const char* head_bar_gear;
   const char* head_bar_clock;
   const char* head_bar_overview;
+  // The head bar tab: what goes on shows in the head (head_stack.h), and the orange dot while the microphone records.
+  const char* head_bar_messages;
+  const char* head_bar_timers;
+  const char* head_bar_mic_dot;
   // Home's own title in its head and the hint of its Auto switch ("Home" in
   // the panel's language).
   const char* head_bar_home_title;
@@ -915,6 +1032,16 @@ struct Strings {
   // Settings: the System category's name (Russian brought it into the
   // tables, 2026-10-29).
   const char* settings_system;
+  // Web Admin Media tile (#159, user 2026-12-11): the options for the tile's
+  // extra controls, a heading and two checkboxes (the volume; on/off, stop,
+  // shuffle and repeat behind three dots).
+  const char* media_tile_extras;
+  const char* media_tile_volume;
+  const char* media_tile_more;
+  // Web Admin Camera tile entry (#178, user 2026-12-11): the button the popup
+  // shows for it (a scene, script or button) and the picker's empty field.
+  const char* camera_action;
+  const char* camera_action_none;
 };
 
 // Locale-specific display rules and short runtime strings shared by

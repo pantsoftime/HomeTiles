@@ -1,6 +1,6 @@
 # Advanced Setup
 
-Details for the [Installation](installer.md): manual flashing, what the display asks, setups without HACS or with an MQTT broker, and older displays.
+Details for the [Installation](installer.md): manual flashing, what the display asks, setups without the Marketplace or with an MQTT broker, and older displays.
 
 ## Manual Flashing { #manual-flashing }
 
@@ -18,7 +18,7 @@ If the browser installer is unavailable, use [Espressif's Flash Download Tool](h
 
 3. Wait until verification finishes, then restart the display.
 
-**ESP32-P4 revision check:** standard P4 images require pre-v3 silicon (revisions 1 to 199). The experimental Waveshare 7B and 10.1 `_rev3` images and the Guition JC8012P4A1 V3 image are for v3.1 and newer, including v3.2. Check the `chip-id` output before a manual write. esptool does not enforce HomeTiles' narrower revision checks.
+**ESP32-P4 revision check:** standard P4 images require pre-v3 silicon (revisions 1 to 199). The 7B and 10.1 `_rev3` images and the Guition JC8012P4A1 V3 image are for v3.1 and newer, including v3.2. The Guition JC1060P470C V3 image also requires v3.1 or newer (revisions 301 to 399). Check the `chip-id` output before a manual write. esptool does not enforce HomeTiles' narrower revision checks.
 
 Never write a plain update `.bin` at `0x0`. To preserve settings, use the browser's **Update** mode or [Firmware Updates](updating.md).
 
@@ -72,13 +72,13 @@ Without a password, the picker offers only the entities selected under **HomeTil
 
 Pair each display the same way. Every display becomes its own device of the HomeTiles Bridge and gets its own topic name automatically. Entity selections in the Bridge options are shared by all displays.
 
-## Without The Button { #without-the-button data-toc-label="Without the HACS button" }
+## Without The Button { #without-the-button data-toc-label="Without the button" }
 
 <a id="manual"></a>
 
-**Add it to HACS by hand:** in **HACS**, open **Custom repositories** from the menu, add `https://github.com/GalusPeres/HomeTiles-Bridge` as an **Integration**, download **HomeTiles Bridge**, and restart Home Assistant.
+**Add it by hand:** in **Settings → Marketplace**, select **Add from link**, enter `https://github.com/GalusPeres/HomeTiles-Bridge` and select **Add**, download **HomeTiles Bridge** and restart Home Assistant. Before Home Assistant 2026.11 the Marketplace was HACS: there, open **Custom repositories** from its menu and add the address as an **Integration**.
 
-**Without HACS:** copy `custom_components/tab5_lvgl` from the [Bridge repository](https://github.com/GalusPeres/HomeTiles-Bridge) into Home Assistant's `custom_components` directory and restart.
+**Without the Marketplace:** copy `custom_components/tab5_lvgl` from the [Bridge repository](https://github.com/GalusPeres/HomeTiles-Bridge) into Home Assistant's `custom_components` directory and restart.
 
 ## Moving From MQTT To The Direct Link { #moving-from-mqtt-to-the-direct-link data-toc-label="From MQTT to direct" }
 

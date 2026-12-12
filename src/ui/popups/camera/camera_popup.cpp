@@ -43,6 +43,7 @@
 #include "src/video/camera_transport.h"
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/types/camera/camera_entries.h"
+#include "src/network/bridge/ha_bridge_config.h"
 #include "src/types/camera/picture_layout.h"
 #include "src/types/camera/renderer.h"
 #include "src/types/clock/clock_format.h"
@@ -150,6 +151,12 @@ struct CameraPopupContext {
   bool menu_open = false;
   bool menu_rows_stale = true;
   uint32_t icon_color = 0xFFFFFF;
+  // The control fills (style_controls) the entry's button takes
+  // (style_action_button).
+  lv_color_t control_color = {};
+  lv_opa_t control_opa = LV_OPA_TRANSP;
+  lv_color_t raised_color = {};
+  lv_opa_t raised_opa = LV_OPA_TRANSP;
   // The controls in card coordinates.
   lv_obj_t* root = nullptr;
   lv_obj_t* bar_track = nullptr;
@@ -159,6 +166,11 @@ struct CameraPopupContext {
   lv_obj_t* time_newest = nullptr;
   lv_obj_t* play_button = nullptr;
   lv_obj_t* play_label = nullptr;
+  // The shown entry's button (#178): a scene, script or button, between the
+  // time bar and the menu button.
+  lv_obj_t* action_button = nullptr;
+  lv_obj_t* action_label = nullptr;
+  lv_obj_t* action_text = nullptr;  // its own title: the button is a pill
   // The history the Bridge told: the times, oldest first, and the shown one.
   uint32_t frame_times[kMaxFrames] = {};
   uint8_t frame_count = 0;
@@ -374,6 +386,45 @@ static void set_playing(CameraPopupContext* ctx, bool playing) {
   if (ctx->play_label) lv_label_set_text(ctx->play_label, getMdiChar(playing ? "pause" : "play").c_str());
 }
 
+// The shown entry (camera_entries.h), null without one.
+static const camera_entries::Entry* current_entry(const CameraPopupContext* ctx) {
+  return ctx->entry_index < ctx->entries.size() ? &ctx->entries[ctx->entry_index] : nullptr;
+}
+
+// The shown entry's button target, "" without one.
+static const std::string& current_action(const CameraPopupContext* ctx) {
+  static const std::string kNone;
+  const camera_entries::Entry* entry = current_entry(ctx);
+  return entry ? entry->action : kNone;
+}
+
+// The button's icon: its entity's from Home Assistant, else one by its kind
+// (the Button tile's picker kinds).
+static String action_icon(const std::string& action) {
+  const String entity = haBridgeConfig.findSceneEntity(action.c_str());
+  String icon = normalizeMdiIconName(haBridgeConfig.findEntityIcon(entity.length() ? entity : String(action.c_str())));
+  if (icon.length()) return icon;
+  const String target = entity.length() ? entity : String(action.c_str());
+  if (target.startsWith("scene.")) return "palette";
+  if (target.startsWith("script.")) return "script-text-outline";
+  return "gesture-tap-button";
+}
+
+// The entry's button: a pill (its own title) rests in the control fill and
+// presses one step above it like Play; a round icon shows its circle only
+// while pressed, like the menu button.
+static void style_action_button(CameraPopupContext* ctx) {
+  if (!ctx->action_button) return;
+  const camera_entries::Entry* entry = current_entry(ctx);
+  const bool pill = entry && !entry->action.empty() && !entry->action_title.empty();
+  lv_obj_set_style_bg_color(ctx->action_button, ctx->control_color, 0);
+  lv_obj_set_style_bg_opa(ctx->action_button, pill ? ctx->control_opa : LV_OPA_TRANSP, 0);
+  lv_obj_set_style_bg_color(ctx->action_button, pill ? ctx->raised_color : ctx->control_color,
+                            LV_PART_MAIN | LV_STATE_PRESSED);
+  lv_obj_set_style_bg_opa(ctx->action_button, pill ? ctx->raised_opa : ctx->control_opa,
+                          LV_PART_MAIN | LV_STATE_PRESSED);
+}
+
 // Bar, times and Play follow the history; a value from outside never moves the
 // knob under the finger (it follows on release, bar_event_cb).
 static void show_bar(CameraPopupContext* ctx) {
@@ -384,8 +435,48 @@ static void show_bar(CameraPopupContext* ctx) {
     set_shown(obj, shown);
   }
   set_shown(ctx->menu_button, many);
-  // The bar makes room for the menu button.
-  const int bar_right = popup_layout::kCardWidth - ml::kEdge - (many ? ml::kButton + kBarGap : 0);
+  // The entry's button left of the menu button (user 2026-12-11: between the
+  // time bar and "...", the bar a little shorter).
+  // With its own title it is a pill with the icon and the title, growing with
+  // the title up to half the card (user 2026-12-11, mockup camera-head);
+  // without one a round icon.
+  const std::string& action = current_action(ctx);
+  int action_w = 0;
+  set_shown(ctx->action_button, !action.empty());
+  if (!action.empty()) {
+    const camera_entries::Entry& entry = *current_entry(ctx);
+    const String icon = entry.action_icon.empty() ? action_icon(action) : normalizeMdiIconName(entry.action_icon.c_str());
+    const String glyph = getMdiChar(icon.length() ? icon : action_icon(action));
+    if (strcmp(lv_label_get_text(ctx->action_label), glyph.c_str()) != 0) lv_label_set_text(ctx->action_label, glyph.c_str());
+    const bool pill = !entry.action_title.empty();
+    set_shown(ctx->action_text, pill);
+    action_w = ml::kButton;
+    if (pill) {
+      const lv_font_t* font = popup_layout::font24();
+      lv_point_t size{};
+      lv_text_get_size(&size, entry.action_title.c_str(), font, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+      const int pad = popup_layout::scale(24);
+      const int gap = popup_layout::scale(12);
+      const int icon_w = lv_font_get_line_height(FONT_MDI_ICONS);
+      const int text_w = std::min<int>(size.x + 1, popup_layout::kCardWidth / 2 - 2 * pad - icon_w - gap);
+      if (strcmp(lv_label_get_text(ctx->action_text), entry.action_title.c_str()) != 0) {
+        lv_label_set_text(ctx->action_text, entry.action_title.c_str());
+      }
+      lv_obj_set_width(ctx->action_text, std::max(1, text_w));
+      lv_obj_align(ctx->action_label, LV_ALIGN_LEFT_MID, pad, 0);
+      lv_obj_align(ctx->action_text, LV_ALIGN_LEFT_MID, pad + icon_w + gap, 0);
+      action_w = pad + icon_w + gap + text_w + pad;
+    } else {
+      lv_obj_center(ctx->action_label);
+    }
+    lv_obj_set_width(ctx->action_button, action_w);
+    style_action_button(ctx);
+    lv_obj_set_pos(ctx->action_button,
+                   popup_layout::kCardWidth - ml::kEdge - (many ? ml::kButton + kBarGap : 0) - action_w, kButtonTop);
+  }
+  // The bar makes room for the menu button and the entry's button.
+  const int bar_right = popup_layout::kCardWidth - ml::kEdge - (many ? ml::kButton + kBarGap : 0) -
+                        (action.empty() ? 0 : action_w + kBarGap);
   if (lv_obj_get_width(ctx->bar_track) != bar_right - kBarLeft) {
     lv_obj_set_width(ctx->bar_track, bar_right - kBarLeft);
     lv_obj_set_width(ctx->bar, bar_right - kBarLeft);
@@ -413,7 +504,7 @@ static void show_bar(CameraPopupContext* ctx) {
 // row sat 33 px low at 480 x 480, 41 at 1024 x 600, 50 on the larger cards), kept within its area: never
 // over the head or the bottom row. The radar fills its area as before.
 static void apply_layout(CameraPopupContext* ctx) {
-  const bool row = ctx->frame_count >= 2 || ctx->entries.size() >= 2 || is_radar(ctx);
+  const bool row = ctx->frame_count >= 2 || ctx->entries.size() >= 2 || is_radar(ctx) || !current_action(ctx).empty();
   const int area = row ? kAreaHeightWithRow : kAreaHeightPlain;
   lv_obj_set_size(ctx->video, ctx->frame_w, ctx->frame_h);
   lv_obj_set_size(ctx->image, ctx->frame_w, ctx->frame_h);
@@ -1095,6 +1186,17 @@ static void open_menu(CameraPopupContext* ctx) {
   ctx->menu_open = true;
 }
 
+// The entry's button runs its scene, script or button like a Button tile
+// (mqttPublishScene; the Bridge checks the target).
+static void action_event_cb(lv_event_t* event) {
+  CameraPopupContext* ctx = g_camera_popup;
+  if (!ctx || lv_event_get_code(event) != LV_EVENT_CLICKED) return;
+  const std::string& action = current_action(ctx);
+  if (action.empty()) return;
+  Serial.printf("[CameraPopup] Button: %s\n", action.c_str());
+  mqttPublishScene(action.c_str());
+}
+
 static void menu_button_event_cb(lv_event_t* event) {
   const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
   CameraPopupContext* ctx = g_camera_popup;
@@ -1274,6 +1376,19 @@ static void build_controls(CameraPopupContext* ctx) {
   lv_obj_set_pos(ctx->menu_button, popup_layout::kCardWidth - ml::kEdge - ml::kButton, kButtonTop);
   lv_obj_add_event_cb(ctx->menu_button, menu_button_event_cb, LV_EVENT_CLICKED, ctx);
   lv_obj_add_flag(ctx->menu_button, LV_OBJ_FLAG_HIDDEN);
+  // Placed by show_bar; under the menu's shield and box like the menu button.
+  ctx->action_button = control_button(ctx->root, "gesture-tap-button", &ctx->action_label);
+  ctx->action_text = lv_label_create(ctx->action_button);
+  lv_obj_set_style_text_font(ctx->action_text, popup_layout::font24(), 0);
+  lv_label_set_long_mode(ctx->action_text, LV_LABEL_LONG_DOT);
+  lv_label_set_text(ctx->action_text, "");
+  lv_obj_remove_flag(ctx->action_text, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(ctx->action_text, LV_OBJ_FLAG_HIDDEN);
+  // A pill keeps its radius at any width.
+  lv_obj_set_style_radius(ctx->action_button, ml::kButton / 2, 0);
+  lv_obj_add_event_cb(ctx->action_button, action_event_cb, LV_EVENT_CLICKED, ctx);
+  lv_obj_add_flag(ctx->action_button, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_to_index(ctx->action_button, lv_obj_get_index(ctx->menu_shield));
 }
 
 // The colors follow the opener's card and icon, as in the Media popup.
@@ -1303,12 +1418,22 @@ static void style_controls(CameraPopupContext* ctx, uint32_t icon_color) {
   lv_obj_set_style_bg_opa(ctx->play_button, raised_opa, LV_PART_MAIN | LV_STATE_PRESSED);
   popup_nav_style::no_press_filter(ctx->play_button, LV_PART_MAIN | LV_STATE_PRESSED);
   lv_obj_set_style_text_color(ctx->play_label, lv_color_hex(ui_theme::icon()), 0);
-  // The menu button: a circle only while pressed.
+  // The menu button and the entry's round button: a circle only while
+  // pressed. The entry's pill rests in the control fill (show_bar) and
+  // presses one step above it like Play.
+  ctx->control_color = control;
+  ctx->control_opa = control_opa;
+  ctx->raised_color = raised;
+  ctx->raised_opa = raised_opa;
   lv_obj_set_style_bg_color(ctx->menu_button, control, 0);
   lv_obj_set_style_bg_opa(ctx->menu_button, LV_OPA_TRANSP, 0);
   lv_obj_set_style_bg_opa(ctx->menu_button, control_opa, LV_PART_MAIN | LV_STATE_PRESSED);
   popup_nav_style::no_press_filter(ctx->menu_button, LV_PART_MAIN | LV_STATE_PRESSED);
-  lv_obj_set_style_text_color(ctx->menu_label, lv_color_hex(ui_theme::icon()), 0);
+  style_action_button(ctx);
+  popup_nav_style::no_press_filter(ctx->action_button, LV_PART_MAIN | LV_STATE_PRESSED);
+  for (lv_obj_t* label : {ctx->menu_label, ctx->action_label, ctx->action_text}) {
+    lv_obj_set_style_text_color(label, lv_color_hex(ui_theme::icon()), 0);
+  }
 }
 
 static CameraPopupContext* create_popup() {
@@ -1610,6 +1735,42 @@ void camera_popup_open_next_in_full_screen(bool full_screen) {
 
 bool camera_popup_is_full_screen() {
   return g_camera_popup && g_camera_popup->visible && g_camera_popup->full;
+}
+
+// What of the entries the popup shows: their cameras, titles, icons and
+// buttons.
+static std::string entries_shown(const std::vector<camera_entries::Entry>& entries) {
+  std::string out;
+  for (const camera_entries::Entry& entry : entries) {
+    for (const std::string* field : {&entry.entity, &entry.title, &entry.icon, &entry.action, &entry.action_title,
+                                     &entry.action_icon}) {
+      out += *field;
+      out += '\t';
+    }
+    out += '\n';
+  }
+  return out;
+}
+
+// A rebuilt Camera tile (a Web Admin change) hands an open popup of one of
+// its cameras the new entries: the button and the switch follow at once
+// (user 2026-12-11: "sonst kann ich es nicht überprüfen"). The stream stays.
+void camera_popup_follow_entries(const char* record) {
+  CameraPopupContext* ctx = g_camera_popup;
+  if (!ctx || !ctx->visible || ctx->full) return;
+  std::vector<camera_entries::Entry> entries = camera_entries::parse(record);
+  size_t index = entries.size();
+  for (size_t i = 0; i < entries.size(); ++i) {
+    if (ctx->entity_id == entries[i].entity.c_str()) index = i;
+  }
+  if (index == entries.size() || entries_shown(entries) == entries_shown(ctx->entries)) return;
+  const ui_theme::SurfaceScope popup_scope = popup_surface::scope();
+  ctx->entries = std::move(entries);
+  ctx->entry_index = index;
+  ctx->menu_rows_stale = true;
+  if (ctx->menu_open) close_menu(ctx);
+  apply_layout(ctx);
+  show_bar(ctx);
 }
 
 bool camera_popup_is_busy() {

@@ -114,6 +114,17 @@ MicLevels micLevels();
 // listening dot (listening_dot_fork.h) polls it. Any task.
 bool assistCapturing();
 
+// Voice timer chimes (timer_chime.h), generated on the worker: plays the
+// built-in chime `chime` `repeats` times (with a short gap) at the timer
+// volume `volume` (0..1, unmuted; the media volume and mute return after it).
+// It ends a clip that is playing; refused (false) while an Assist session
+// listens or without a codec. stopChime() ends a running chime only. Loop task.
+bool playChime(uint8_t chime, uint8_t repeats, float volume);
+void stopChime();
+// True while a chime plays, and while any clip plays or waits. Any task.
+bool chimePlaying();
+bool outputBusy();
+
 // "audio_output" flag in the Bridge capabilities: codec found and ready.
 bool bridgeCapability();
 
@@ -124,6 +135,10 @@ bool bridgeCapability();
 uint32_t cameraSyncDelayMs();
 // "audio_input" flag in the Bridge capabilities: microphone ADC answered.
 bool micCapability();
+// True while the microphone is open: an Assist session records, or the wake
+// word listens. The head's orange dot (home_bar.cpp) and the status card's
+// row. Loop task.
+bool micListening();
 
 // OTA or restart: stops playback and capture, switches the amplifier off and
 // releases I2S. Waits a bounded time for the worker. Later commands are

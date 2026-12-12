@@ -17,6 +17,7 @@
 #include "src/ui/popups/vacuum/vacuum_popup.h"
 #include "src/ui/popups/calendar/calendar_popup.h"
 #include "src/ui/popups/pin/pin_popup.h"
+#include "src/ui/timers/timer_ui.h"
 #include "src/tiles/runtime/tile_icon_source.h"
 #include "src/ui/screensaver/image_screensaver.h"
 #include "src/core/power/power_manager.h"
@@ -36,6 +37,9 @@ constexpr size_t kMaxFolders = 128;
 // camera: the tile also has a full-screen target ("full:<id>", #65).
 struct Target { uint16_t id; uint16_t folder; bool camera; };
 std::vector<Target, PsramAllocator<Target>> targets;
+// The targets' names as the catalog shows them, without the id suffix: the
+// Web Admin lists them for a notification rule's view.
+std::vector<String> target_labels;
 std::vector<uint16_t> folder_ids;
 char session[33] = {};
 hometiles_view::CommandGate gate;
@@ -70,6 +74,16 @@ struct Pending {
   size_t step = 0;
   std::vector<uint16_t> path;
 } pending;
+// A view the panel opened itself (a notification rule) and takes away again.
+struct AutoClose {
+  bool active = false;
+  uint32_t opened_ms = 0;
+  uint32_t after_ms = 0;
+  uint16_t folder = 0;
+  uint16_t tile = 0;
+  // The folder that showed before.
+  uint16_t back_folder = 0;
+} auto_close;
 
 String topic(const char* suffix) {
   return mqttTopics.deviceBase() + suffix;
@@ -96,6 +110,9 @@ bool popupSupported(const Tile& tile) {
 bool fullScreenSupported(const Tile& tile) {
   return tile.type == TILE_CAMERA && popupSupported(tile);
 }
+
+// The View select's screensaver (#176) for a Bridge that knows the target.
+bool screensaverTarget() { return haBridgeConfig.supportsViewScreensaver(); }
 
 String folderTarget(uint16_t folder) {
   return folder == TileConfig::rootFolderId() ? String("home")
@@ -182,6 +199,7 @@ void startCatalog() {
   catalog_page = 0;
   catalog_complete = false;
   targets.clear();
+  target_labels.clear();
   folder_ids.clear();
   for (const auto& folder : tileConfig.getFolders()) {
     if (folder_ids.size() == kMaxFolders) break;
@@ -216,6 +234,13 @@ void serviceCatalog(uint32_t now) {
   JsonObject page = options.createNestedObject();
   page["id"] = folderTarget(folder);
   page["label"] = folder == 0 ? path : path + " [f:" + String(folder) + "]";
+  // The screensaver beside Home (#176). English like Home's name; an unknown
+  // id would make older Bridges drop the whole page (screensaverTarget).
+  if (folder == TileConfig::rootFolderId() && screensaverTarget()) {
+    JsonObject saver = options.createNestedObject();
+    saver["id"] = "screensaver";
+    saver["label"] = "Screensaver";
+  }
   // A camera tile also opens straight in full screen (#65, doorbell
   // automations). A key of its own: Bridges before v0.9.0b27 ignore it, while
   // an unknown id in "targets" would make them drop the whole page.
@@ -247,6 +272,10 @@ void serviceCatalog(uint32_t now) {
   for (const Tile& tile : grid->tiles) {
     if (tile.view_id && popupSupported(tile)) {
       targets.push_back({tile.view_id, folder, fullScreenSupported(tile)});
+      String name = tile.title;
+      if (!name.length()) name = haBridgeConfig.findSensorName(tile.sensor_entity);
+      if (!name.length()) name = tile.sensor_entity;
+      target_labels.push_back(path + " / " + boundedLabel(name, 80));
     }
   }
   ++catalog_page;
@@ -327,7 +356,10 @@ DisplayedView displayedView() {
   const char* mode = "folder";
   bool full = false;
   if (powerManager.isInSleep()) mode = "sleep";
-  else if (is_image_screensaver_visible()) mode = "screensaver";
+  else if (is_image_screensaver_visible()) {
+    mode = "screensaver";
+    if (screensaverTarget()) current = "screensaver";
+  }
   else if (is_pin_popup_visible()) mode = "pin";
   else if (uiManager.activeTab() != 0) mode = "settings";
   else if (popupShown()) {
@@ -338,6 +370,91 @@ DisplayedView displayedView() {
     }
   } else current = folderTarget(tileConfig.getActiveFolderId());
   return {current, mode, full};
+}
+
+// The screensaver now (#176), over whatever shows: a pending path ends and the
+// display wakes.
+void showScreensaverNow() {
+  cancelPending();
+  auto_close.active = false;
+  powerManager.wakeFromDisplaySleep("screensaver command");
+  show_image_screensaver();
+}
+
+// Shows the catalog's target `requested` like a tap would: popups close, the
+// display wakes, and the folders on the way open step by step (servicePending).
+// False when the catalog has no such target.
+bool openTarget(const String& requested) {
+  if (requested == "screensaver" && screensaverTarget()) {
+    showScreensaverNow();
+    return true;
+  }
+  uint16_t folder = 0;
+  uint16_t tile_id = 0;
+  bool full = false;
+  bool found = requested == "home";
+  for (uint16_t id : folder_ids) {
+    if (requested == folderTarget(id)) { folder = id; found = true; break; }
+  }
+  for (const Target& target : targets) {
+    if (requested == "tile:" + String(target.id)) {
+      folder = target.folder; tile_id = target.id; found = true; break;
+    }
+    if (target.camera && requested == "full:" + String(target.id)) {
+      folder = target.folder; tile_id = target.id; full = true; found = true; break;
+    }
+  }
+  if (!found || !tileConfig.folderExists(folder)) return false;
+  std::vector<uint16_t> path;
+  uint16_t ancestor = folder;
+  for (size_t depth = 0; depth < kMaxFolders; ++depth) {
+    const FolderEntry* entry = tileConfig.getFolder(ancestor);
+    if (!entry) return false;
+    path.insert(path.begin(), ancestor);
+    if (ancestor == 0) break;
+    if (entry->parent_id == ancestor || depth + 1 == kMaxFolders) return false;
+    ancestor = entry->parent_id;
+  }
+  const size_t first_step = firstRequiredFolderStep(path);
+  cancelPending();
+  auto_close.active = false;
+  viewNavigationClosePopups();
+  hide_pin_popup();
+  timer_ui::hide_popup();
+  hide_image_screensaver();
+  powerManager.wakeFromDisplaySleep("view command");
+  displayManager.resetActivityTimer();
+  pending.active = true;
+  pending.folder = folder;
+  pending.tile = tile_id;
+  pending.full = full;
+  pending.revision = tileConfig.viewRevision();
+  pending.started = millis();
+  pending.previous_folder = tileConfig.getActiveFolderId();
+  pending.step = first_step;
+  pending.path = std::move(path);
+  return true;
+}
+
+// The view a rule opened goes again once nobody touched the panel for its
+// time: its popup closes and the folder that showed before comes back. A
+// touch starts the time anew; a view the user left already stays left.
+void serviceAutoClose(uint32_t now) {
+  if (!auto_close.active || pending.active) return;
+  const uint32_t open_ms = now - auto_close.opened_ms;
+  const uint32_t untouched_ms = lv_display_get_inactive_time(nullptr);
+  if ((open_ms < untouched_ms ? open_ms : untouched_ms) < auto_close.after_ms) return;
+  auto_close.active = false;
+  if (powerManager.isInSleep() || is_image_screensaver_visible() || is_pin_popup_visible() ||
+      uiManager.activeTab() != 0 || tiles_folder_switch_pending()) {
+    return;
+  }
+  if (auto_close.tile && popupShown() && popup_source == auto_close.tile) viewNavigationClosePopups();
+  if (popupShown() || tileConfig.getActiveFolderId() != auto_close.folder ||
+      auto_close.back_folder == auto_close.folder || !tileConfig.folderExists(auto_close.back_folder)) {
+    return;
+  }
+  uiManager.switchToFolder(auto_close.back_folder);
 }
 
 void publishState(uint32_t now) {
@@ -366,6 +483,7 @@ void publishState(uint32_t now) {
 }  // namespace
 
 void viewNavigationClosePopups() {
+  timer_ui::hide_popup();
   hide_settings_popup();
   hide_camera_popup();
   hide_light_popup();
@@ -416,6 +534,24 @@ void viewNavigationServiceHomeReturn(uint32_t last_activity_ms) {
   uiManager.switchToFolder(TileConfig::rootFolderId());
   Serial.printf("[HomeReturn] Back to Home after %u s without a touch\n",
                 static_cast<unsigned>(cfg.home_return_seconds));
+}
+
+void viewNavigationScreensaver(bool on) {
+  if (on) {
+    showScreensaverNow();
+    return;
+  }
+  if (!is_image_screensaver_visible()) return;
+  // Off: the screensaver ends and Home shows (user 2026-12-11), like Back to
+  // Home after a quiet spell.
+  cancelPending();
+  auto_close.active = false;
+  hide_image_screensaver();
+  viewNavigationClosePopups();
+  hide_pin_popup();
+  uiManager.switchToFolder(TileConfig::rootFolderId());
+  displayManager.resetActivityTimer();
+  Serial.println("[Screensaver] Ended from Home Assistant: Home");
 }
 
 void viewNavigationSource(lv_obj_t* source) {
@@ -495,50 +631,42 @@ bool viewNavigationHandleMessage(const char* incoming_topic, const char* payload
       !doc["target"].is<const char*>() || !doc["revision"].is<uint32_t>()) return true;
   if (!gate.accept(doc["session"] | "", session, doc["sequence"], millis(), doc["deadline"])) return true;
   if (!catalog_complete || doc["revision"].as<uint32_t>() != tileConfig.viewRevision()) return true;
-  const String requested = doc["target"].as<const char*>();
-  uint16_t folder = 0;
-  uint16_t tile_id = 0;
-  bool full = false;
-  bool found = requested == "home";
-  for (uint16_t id : folder_ids) {
-    if (requested == folderTarget(id)) { folder = id; found = true; break; }
-  }
-  for (const Target& target : targets) {
-    if (requested == "tile:" + String(target.id)) {
-      folder = target.folder; tile_id = target.id; found = true; break;
-    }
-    if (target.camera && requested == "full:" + String(target.id)) {
-      folder = target.folder; tile_id = target.id; full = true; found = true; break;
-    }
-  }
-  if (!found || !tileConfig.folderExists(folder)) return true;
-  std::vector<uint16_t> path;
-  uint16_t ancestor = folder;
-  for (size_t depth = 0; depth < kMaxFolders; ++depth) {
-    const FolderEntry* entry = tileConfig.getFolder(ancestor);
-    if (!entry) return true;
-    path.insert(path.begin(), ancestor);
-    if (ancestor == 0) break;
-    if (entry->parent_id == ancestor || depth + 1 == kMaxFolders) return true;
-    ancestor = entry->parent_id;
-  }
-  const size_t first_step = firstRequiredFolderStep(path);
-  cancelPending();
-  viewNavigationClosePopups();
-  hide_pin_popup();
-  hide_image_screensaver();
-  powerManager.wakeFromDisplaySleep("view command");
-  displayManager.resetActivityTimer();
-  pending.active = true;
-  pending.folder = folder;
-  pending.tile = tile_id;
-  pending.full = full;
-  pending.revision = tileConfig.viewRevision();
-  pending.started = millis();
-  pending.previous_folder = tileConfig.getActiveFolderId();
-  pending.step = first_step;
-  pending.path = std::move(path);
+  openTarget(doc["target"].as<const char*>());
   return true;
+}
+
+bool viewNavigationOpenTarget(const char* target, uint16_t close_s) {
+  if (!target || !*target || !catalog_complete || !networkManager.isMqttConnected()) return false;
+  const uint16_t before = tileConfig.getActiveFolderId();
+  if (!openTarget(target)) return false;
+  if (close_s) {
+    auto_close.active = true;
+    auto_close.opened_ms = millis();
+    auto_close.after_ms = static_cast<uint32_t>(close_s) * 1000U;
+    auto_close.folder = pending.folder;
+    auto_close.tile = pending.tile;
+    auto_close.back_folder = before;
+  }
+  return true;
+}
+
+bool viewNavigationPopupOpen() { return popupShown(); }
+
+bool viewNavigationTargetsReady() { return catalog_complete; }
+
+void viewNavigationForEachTarget(void (*visit)(const char* id, const char* label, bool full, void* context),
+                                 void* context) {
+  if (!visit) return;
+  for (uint16_t id : folder_ids) {
+    const String label = folderLabel(id);
+    if (label.length()) visit(folderTarget(id).c_str(), label.c_str(), false, context);
+  }
+  for (size_t i = 0; i < targets.size() && i < target_labels.size(); ++i) {
+    visit(("tile:" + String(targets[i].id)).c_str(), target_labels[i].c_str(), false, context);
+  }
+  for (size_t i = 0; i < targets.size() && i < target_labels.size(); ++i) {
+    if (targets[i].camera) visit(("full:" + String(targets[i].id)).c_str(), target_labels[i].c_str(), true, context);
+  }
 }
 
 void viewNavigationService() {
@@ -558,6 +686,7 @@ void viewNavigationService() {
   }
   serviceHomeTitle();
   servicePending(now);
+  serviceAutoClose(now);
   serviceCatalog(now);
   publishState(now);
 }

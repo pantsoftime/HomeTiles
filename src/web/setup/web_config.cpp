@@ -29,12 +29,22 @@ const char* apSsidForDevice() {
   return "Guition_JC1060P470C_Config";
 #elif defined(DEVICE_GUITION_JC1060P470C_V2)
   return "Guition_JC1060P470C_V2_Config";
+#elif defined(DEVICE_GUITION_JC1060P470C_V3)
+  return "Guition_JC1060P470C_V3_Config";
 #elif defined(DEVICE_GUITION_JC4880P443_PORTRAIT)
   return "Guition_JC4880P443_P_Config";
 #elif defined(DEVICE_GUITION_ESP32_4848S040)
   return "Guition_4848S040_Config";
 #elif defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2)
   return "GS_T3E_V2_Config";
+#elif defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24)
+  return "GS_T3E_V24_Config";
+#elif defined(DEVICE_ELECROW_CROWPANEL_10_1)
+  return "CrowPanel_10_1_Config";
+#elif defined(DEVICE_BTT_PANDA_TOUCH)
+  return "BTT_Panda_Touch_Config";
+#elif defined(DEVICE_PANLEE_ZX3D95CE01S)
+  return "Panlee_ZX3D95CE01S_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4)
   return "Waveshare_S3_4_Config";
 #elif defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B)

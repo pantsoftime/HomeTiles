@@ -11,6 +11,8 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 
+#include "src/devices/common/p4_dsi_readout.h"
+
 namespace p4_dsi_camera_presenter {
 
 enum class Transform : uint8_t {
@@ -70,6 +72,27 @@ class Presenter {
   // turned by 180 into the mirrored place), written back for the scan-out.
   bool drawUpright(int32_t x, int32_t y, int32_t w, int32_t h,
                    const uint16_t* data, uint8_t rotation);
+  // A board may time drawUpright's writes against the panel's read-out
+  // (p4_dsi_refresh_sync.h): before gets the framebuffer rows about to be
+  // written, after the rows and the time copy and write-back took. Unset, a
+  // write goes out at once.
+  using BeforeWrite = void (*)(int32_t first_row, int32_t rows);
+  using AfterWrite = void (*)(int32_t rows, uint32_t copy_us);
+  void setWriteTiming(BeforeWrite before, AfterWrite after) {
+    before_write_ = before;
+    after_write_ = after;
+  }
+
+  // One whole UI frame drawn out of sight and shown at once (the S3 RGB
+  // panels' displayBeginAtomicFrame): from beginHiddenUi() on every UI write
+  // lands in the framebuffer the panel does not read, showHiddenUi() makes the
+  // panel read that one from its next refresh on. The caller redraws the whole
+  // screen in between; nothing is copied over. False while a camera stream or
+  // the camera full screen owns the second framebuffer: the frame is then
+  // drawn into the shown one as before.
+  bool beginHiddenUi();
+  bool showHiddenUi();
+  bool hiddenUi() const { return hidden_ui_; }
 
   // Call after a normal UI write into activeFramebuffer(). PPA writers must
   // set ppa_writer so cached CPU lines cannot later overwrite the DMA result.
@@ -129,6 +152,9 @@ class Presenter {
   // The driver's own transform (init()); a turned layout takes the other.
   Transform own_transform_ = Transform::Portrait90Or270;
   bool upright_ = false;
+  // Every board waits for the panel's read-out (p4_dsi_readout.h).
+  BeforeWrite before_write_ = p4_dsi_readout::beforeWrite;
+  AfterWrite after_write_ = p4_dsi_readout::afterWrite;
   esp_lcd_panel_handle_t panel_ = nullptr;
   SemaphoreHandle_t refresh_done_ = nullptr;
   uint16_t* framebuffers_[2] = {nullptr, nullptr};
@@ -149,6 +175,8 @@ class Presenter {
   // Where a full frame lands: its first row and its rows (multiples of 16).
   bool fullFrameRows(int32_t& top, int32_t& rows) const;
   bool full_frames_ = false;
+  // activeFramebuffer() is the one out of sight until showHiddenUi().
+  bool hidden_ui_ = false;
   uint16_t* ui_copy_ = nullptr;
 };
 

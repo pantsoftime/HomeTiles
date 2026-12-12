@@ -293,6 +293,38 @@ jobs:
             silicon_variant: post_v3
             rx_variant: repo-a8204
             publish: true
+          - label: Golden Security GS-T3E v2.4
+            profile: golden_security_gs_t3e_v24
+            key: golden_security_gs_t3e_v24
+            define: DEVICE_GOLDEN_SECURITY_GS_T3E_V24
+            rx_variant: native-s3
+            publish: true
+          - label: Elecrow CrowPanel Advanced 10.1
+            profile: elecrow_crowpanel_10_1
+            key: elecrow_crowpanel_10_1
+            define: DEVICE_ELECROW_CROWPANEL_10_1
+            silicon_variant: pre_v3
+            rx_variant: repo-a8204
+            publish: true
+          - label: BTT Panda Touch
+            profile: btt_panda_touch
+            key: btt_panda_touch
+            define: DEVICE_BTT_PANDA_TOUCH
+            rx_variant: native-s3
+            publish: true
+          - label: Panlee ZX3D95CE01S
+            profile: panlee_zx3d95ce01s
+            key: panlee_zx3d95ce01s
+            define: DEVICE_PANLEE_ZX3D95CE01S
+            rx_variant: native-s3
+            publish: true
+          - label: Guition JC1060P470C V3 (ESP32-P4 v3.1 or newer, experimental)
+            profile: guition_jc1060p470c_v3
+            key: guition_jc1060p470c_v3
+            define: DEVICE_GUITION_JC1060P470C_V3
+            silicon_variant: post_v3
+            rx_variant: repo-a8204
+            publish: true
         # END GENERATED DEVICE MATRIX
 
     steps:
@@ -464,6 +496,14 @@ jobs:
           elif [ "${profile}" = "waveshare_7b_rev3" ]; then
             # Issue #41: SDIO at 20 MHz, no C6 version query (device code).
             elf_flags="-Wl,--wrap=esp_hosted_get_default_sdio_config -Wl,--wrap=esp_hosted_get_coprocessor_fwversion"
+          elif [ "${profile}" = "guition_jc4880p443_portrait_rev3" ]; then
+            # Issue #168: SDIO at 20 MHz (device code).
+            elf_flags="-Wl,--wrap=esp_hosted_get_default_sdio_config"
+          fi
+          # Every ESP32-S3: LVGL's per-object draw code runs from internal RAM
+          # (tools/s3-lvgl-iram, measured b716-b735), as the local build does.
+          if [ "${{ matrix.rx_variant }}" = "native-s3" ]; then
+            elf_flags="${elf_flags} -Wl,-T,${GITHUB_WORKSPACE}/tools/s3-lvgl-iram/lvgl-iram.ld"
           fi
           # The SDK flag file enables -fexceptions for all C++ code, but
           # HomeTiles never throws or catches; the unwind tables only cost
@@ -519,7 +559,7 @@ jobs:
             fi
 
             firmware_map="build/ci/${{ matrix.key }}/HomeTiles.ino.map"
-            if [ "${profile}" = "guition_jc8012p4a1" ] || [ "${profile}" = "waveshare_7b_rev3" ]; then
+            if [ "${profile}" = "guition_jc8012p4a1" ] || [ "${profile}" = "waveshare_7b_rev3" ] || [ "${profile}" = "guition_jc4880p443_portrait_rev3" ]; then
               grep -F -q "__wrap_esp_hosted_get_default_sdio_config" "${firmware_map}"
             elif grep -F -q "__wrap_esp_hosted_get_default_sdio_config" "${firmware_map}"; then
               echo "Unexpected SDIO configuration wrapper found in ${{ matrix.label }}" >&2
@@ -588,8 +628,10 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
           # The matrix jobs finish independently. Retry against the
-          # latest private main branch if another device pushed first.
-          for attempt in 1 2 3 4 5; do
+          # latest private main branch if another device pushed first; with
+          # twenty jobs pushing at once five tries were not enough (v0.9.10),
+          # so more tries and a random wait part them.
+          for attempt in $(seq 1 15); do
             git fetch origin main
             git reset --hard origin/main
             mkdir -p "${RELEASE_TAG}"
@@ -604,7 +646,7 @@ jobs:
             if git push origin HEAD:main; then
               exit 0
             fi
-            sleep $((attempt * 2))
+            sleep $((attempt * 2 + RANDOM % 7))
           done
 
           echo "Failed to archive ${archive_name} after concurrent push retries" >&2

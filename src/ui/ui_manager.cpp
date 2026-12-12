@@ -4,6 +4,9 @@
 #include "src/ui/tabs/tiles/tab_tiles_unified.h"
 #include "src/ui/tabs/tiles/home_bar.h"
 #include "src/ui/tabs/tiles/page_preview.h"
+#include "src/ui/status/head_stack.h"
+#include "src/ui/status/status_menu.h"
+#include "src/core/diagnostics/popup_timing.h"
 #include "src/ui/tabs/settings/tab_settings.h"
 #include "src/ui/popups/light/light_popup.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
@@ -16,6 +19,7 @@
 #include "src/ui/popups/vacuum/vacuum_popup.h"
 #include "src/ui/popups/calendar/calendar_popup.h"
 #include "src/ui/popups/pin/pin_popup.h"
+#include "src/ui/timers/timer_ui.h"
 #include "src/ui/popups/camera/camera_popup.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/config/config_manager.h"
@@ -147,6 +151,11 @@ void UIManager::buildUI(scene_publish_cb_t scene_cb, hotspot_start_cb_t hotspot_
   tab_content_container = lv_obj_create(scr);
   lv_obj_set_style_bg_color(tab_content_container, lv_color_hex(ui_theme::screen()), 0);
   lv_obj_set_style_bg_opa(tab_content_container, LV_OPA_COVER, 0);
+  // Square: with the theme's 7 px corner radius LVGL's cover search gave up
+  // in every band that touches the screen's top or bottom edge and drew each
+  // screen-wide background under the grid (S3 log 2026-12-09: three fills of
+  // 8 ms per full frame). Same color as what lies under it: no visible change.
+  lv_obj_set_style_radius(tab_content_container, 0, 0);
   lv_obj_set_style_border_width(tab_content_container, 0, 0);
   lv_obj_set_style_pad_all(tab_content_container, 0, 0);
   lv_obj_clear_flag(tab_content_container, LV_OBJ_FLAG_SCROLLABLE);
@@ -257,6 +266,7 @@ void UIManager::processThemeChange() {
   settings_screen::close_overlays();
   popup_shell_delete_popups();
   preloadPopups();
+  timer_ui::theme_changed();
   // The screen behind everything.
   const lv_color_t screen = lv_color_hex(ui_theme::screen());
   lv_obj_set_style_bg_color(lv_screen_active(), screen, 0);
@@ -421,6 +431,8 @@ lv_obj_t* UIManager::createTabPanel(lv_obj_t *parent) {
   lv_obj_set_size(panel, LV_PCT(100), LV_PCT(100));
   lv_obj_set_style_bg_color(panel, lv_color_hex(ui_theme::screen()), 0);
   lv_obj_set_style_bg_opa(panel, LV_OPA_TRANSP, 0);
+  // Square like the container (see there): a panel made opaque later covers.
+  lv_obj_set_style_radius(panel, 0, 0);
   lv_obj_set_style_border_width(panel, 0, 0);
   lv_obj_set_style_pad_all(panel, 0, 0);
   return panel;
@@ -538,6 +550,8 @@ static constexpr int kSettingsGestureThreshold = touch_rules::kSwipeDistance;
 static constexpr uint8_t kPageSwipe = 0xFE;
 // An armed swipe over the screensaver that goes back to Home.
 static constexpr uint8_t kScreensaverSwipe = 0xFD;
+// A swipe down that starts in the head: its cards (processHeadPullMotion).
+static constexpr uint8_t kHeadPull = 0xFC;
 
 // The PIN popup before Settings looks the same from the Settings tile, the
 // head's gear and the swipe (user 2026-10-08): the global tile color, the
@@ -599,6 +613,7 @@ void UIManager::lockProtectedAccess() {
     tiles_cancel_folder_switch(pending_access_folder_id);
   }
   hide_pin_popup();
+  timer_ui::hide_popup();
   pending_access_kind = PendingAccessKind::None;
   pending_access_folder_id = 0;
   access_gesture_eligible = false;
@@ -672,6 +687,7 @@ void UIManager::finishFolderSwitch(uint16_t folder_id, bool success) {
   pending_access_kind = PendingAccessKind::None;
   pending_access_folder_id = 0;
   hide_pin_popup();
+  timer_ui::hide_popup();
 }
 
 void UIManager::createSettingsGestureZone() {
@@ -728,7 +744,9 @@ void UIManager::processPageSwipeMotion(lv_indev_t* input, bool released) {
   const int32_t abs_dx = dx < 0 ? -dx : dx;
   const int32_t abs_dy = dy < 0 ? -dy : dy;
   const bool same_tab = active_tab_index == access_gesture_tab;
-  if (!same_tab || abs_dx < kSettingsGestureThreshold || abs_dx <= abs_dy) {
+  // Settings has nothing to the left: only its swipe back counts there.
+  const bool wrong_way = access_gesture_tab == kSettingsTab && dx < 0;
+  if (!same_tab || wrong_way || abs_dx < kSettingsGestureThreshold || abs_dx <= abs_dy) {
     if (released || !same_tab) {
       access_gesture_eligible = false;
       detachSettingsGesturePressedObject();
@@ -739,12 +757,61 @@ void UIManager::processPageSwipeMotion(lv_indev_t* input, bool released) {
   access_gesture_eligible = false;
   detachSettingsGesturePressedObject();
   home_bar::cancel_press();
+#if defined(HOMETILES_POPUP_TIMING)
+  popup_timing::swipe_recognised();
+#endif
   // No tap on the tile the swipe started on.
   if (!released) lv_indev_wait_release(input);
   lv_indev_reset(input, nullptr);
   // Over the pages' overview it stays open and marks the new page (user
   // 2026-10-13: swiping turns, tapping decides; page_preview::follow).
   turnPage(dx < 0 ? 1 : -1);
+#if defined(HOMETILES_POPUP_TIMING)
+  popup_timing::swipe_switched();
+#endif
+}
+
+// A swipe down that starts in the head pulls its card open (user
+// 2026-12-08): the pages' overview from the left half, the status card from
+// the right half, as a tap there does. The same pull over the open card
+// closes it again (user 2026-12-09). It comes before the top edge's own
+// action (swipe_gestures.h): Settings are in the status card. Sideways the
+// same touch still turns the page.
+void UIManager::processHeadPullMotion(lv_indev_t* input, bool released) {
+  lv_point_t current{};
+  lv_indev_get_point(input, &current);
+  const int32_t dx = current.x - access_gesture_start.x;
+  const int32_t dy = current.y - access_gesture_start.y;
+  const int32_t abs_dx = dx < 0 ? -dx : dx;
+  if (active_tab_index != access_gesture_tab || dy < kSettingsGestureThreshold || dy <= abs_dx) {
+    if (access_page_swipe && abs_dx >= kSettingsGestureThreshold && abs_dx > (dy < 0 ? -dy : dy)) {
+      processPageSwipeMotion(input, released);
+      return;
+    }
+    if (released || active_tab_index != access_gesture_tab) {
+      access_gesture_eligible = false;
+      detachSettingsGesturePressedObject();
+    }
+    return;
+  }
+  access_gesture_triggered = true;
+  access_gesture_eligible = false;
+  detachSettingsGesturePressedObject();
+  home_bar::cancel_press();
+  // No tap on what the swipe started on.
+  if (!released) lv_indev_wait_release(input);
+  lv_indev_reset(input, nullptr);
+  if (access_gesture_start.x < grid_layout::screen_w() / 2) {
+    Serial.println("[Swipe] head -> pages");
+    status_menu::close();
+    if (page_preview::is_open()) page_preview::close();
+    else if (configManager.getConfig().head_overview) page_preview::open(nullptr);
+  } else {
+    Serial.println("[Swipe] head -> status");
+    page_preview::close();
+    if (status_menu::is_open()) status_menu::close();
+    else status_menu::open(status_menu::Tab::Status);
+  }
 }
 
 // Over the screensaver a swipe from right to left closes it and shows Home
@@ -791,6 +858,10 @@ void UIManager::processSettingsGestureMotion(lv_indev_t* input,
   }
   if (access_gesture_action == kScreensaverSwipe) {
     processScreensaverSwipeMotion(input, released);
+    return;
+  }
+  if (access_gesture_action == kHeadPull) {
+    processHeadPullMotion(input, released);
     return;
   }
 
@@ -894,6 +965,15 @@ void UIManager::runSwipeAction(uint8_t action) {
 // (user 2026-10-22) as the screensaver's edge swipe does, also when it never
 // starts on its own; the overview closes under it.
 void UIManager::turnPage(int step) {
+  // From Settings the swipe to the right goes back like its head's way back.
+  if (active_tab_index == kSettingsTab) {
+    if (step < 0) {
+      Serial.println("[Swipe] Settings -> back");
+      settings_screen::close_overlays();
+      switchToTab(0);
+    }
+    return;
+  }
   const int page = tile_layouts::page_number(tileConfig.getActiveFolderId());
   if (page == 0 && step < 0) {
     page_preview::close();
@@ -901,7 +981,17 @@ void UIManager::turnPage(int step) {
     show_image_screensaver();
     return;
   }
-  if (page >= 0) showPage(page + step);
+  if (page >= 0) {
+    showPage(page + step);
+    return;
+  }
+  // A folder is no page: a swipe to the right leaves it for its parent, like
+  // the way back in its head (home_bar.cpp); one to the left does nothing.
+  const uint16_t folder = tileConfig.getActiveFolderId();
+  if (step < 0 && folder != tileConfig.rootFolderId()) {
+    Serial.println("[Swipe] folder -> parent");
+    switchToFolder(tileConfig.getFolderParent(folder));
+  }
 }
 
 // A page turn shows the new page at once (user 2026-10-13: swiping felt
@@ -1119,10 +1209,14 @@ void UIManager::settings_gesture_indev_event_cb(lv_event_t* event) {
     // a sideways swipe that starts on it still works and closes it (user
     // 2026-10-12, 2026-10-13); its taps stay its own.
     const bool over_preview = tab == 0 && page_preview::contains(pressed_object);
-    if (!started_on_home && !over_preview) return;
+    // The status card over the tiles: only the head's pull works on it, and
+    // closes it (user 2026-12-09); its sliders, rows and taps stay its own.
+    const bool over_status = tab == 0 && status_menu::contains(pressed_object);
+    if (!started_on_home && !over_preview && !over_status) return;
 
     lv_point_t point{};
     lv_indev_get_point(input, &point);
+    if (over_status && !home_bar::in_head(point.y)) return;
     // The nearest edge with an action within the capture zone
     // (swipe_gestures.h: one action per edge).
     uint8_t actions[swipe_gestures::kEdgeCount];
@@ -1143,6 +1237,10 @@ void UIManager::settings_gesture_indev_event_cb(lv_event_t* event) {
         edge = candidate;
       }
     }
+    // No edge's own action from over the status card, nor from a head pile,
+    // which lies in the top edge's zone and turns up and down itself (user
+    // 2026-12-10, b776: turning it opened Settings and left it half turned).
+    if (over_status || head_stack::contains(pressed_object)) edge = swipe_gestures::kEdgeOff;
     // A control that drags itself keeps its gestures and its taps (the level
     // bar of a dimmer or a cover: level_bar.h). Up to the tab, or the top
     // layer under the overview (a root has no gesture bubbling of its own).
@@ -1153,19 +1251,27 @@ void UIManager::settings_gesture_indev_event_cb(lv_event_t* event) {
     }
     // Home and its pages turn by a sideways swipe that starts anywhere on
     // them (user 2026-10-13: not only from the edge, the head or the empty
-    // places; a tile under a finger that moved does nothing), never on the
-    // head's gear or X; over the pages' overview too, which then closes.
-    const bool page_swipe = tab == 0 && grid_layout::head_bar() &&
-                            tile_layouts::page_number(tileConfig.getActiveFolderId()) >= 0 &&
-                            !home_bar::is_button(pressed_object) && !drags_itself;
+    // places; a tile under a finger that moved does nothing); over the
+    // pages' overview too, which then closes. In a folder the same swipe to
+    // the right goes back to its parent (user 2026-12-08, turnPage).
+    // Settings is a place like a folder: the swipe to the right leaves it
+    // too (b697 HW), from anywhere but a slider, which drags itself.
+    const uint16_t shown_folder = tileConfig.getActiveFolderId();
+    const bool page_swipe =
+        !drags_itself && !over_status &&
+        (tab == kSettingsTab ||
+         (grid_layout::head_bar() &&
+          (tile_layouts::page_number(shown_folder) >= 0 || shown_folder != tileConfig.rootFolderId())));
     // Every touch on the tiles is watched: one that moves further than a tap
     // is none.
     self->touch_watched = tab == 0 && !drags_itself;
     // Sideways where the page turns or a side edge's swipe is armed, up and
     // down where a top or bottom edge's is (edges: 0 left, 1 right, 2 top,
     // 3 bottom).
+    // A touch that starts in the head may pull its card down.
+    const bool head_pull = tab == 0 && !drags_itself && home_bar::in_head(point.y);
     self->touch_sideways = page_swipe || edge < 2;
-    self->touch_upright = edge == 2 || edge == 3;
+    self->touch_upright = head_pull || edge == 2 || edge == 3;
     self->access_gesture_start = point;
     // Its object's press waits until the finger rests (updateTouchPress);
     // the head's dots keep their own (home_bar.cpp).
@@ -1178,7 +1284,7 @@ void UIManager::settings_gesture_indev_event_cb(lv_event_t* event) {
       sensor_tile_touch_down(pressed_object);
       power_flow_touch_down(pressed_object);
     }
-    if (edge == swipe_gestures::kEdgeOff && !page_swipe) {
+    if (edge == swipe_gestures::kEdgeOff && !page_swipe && !head_pull) {
       if (!self->touch_watched) return;
       self->access_gesture_pressed_object = pressed_object;
       lv_obj_add_event_cb(pressed_object, settings_gesture_pressed_object_event_cb, LV_EVENT_PRESSING, self);
@@ -1190,6 +1296,9 @@ void UIManager::settings_gesture_indev_event_cb(lv_event_t* event) {
     self->access_page_swipe = page_swipe;
     self->access_gesture_edge = edge;
     self->access_gesture_action = edge != swipe_gestures::kEdgeOff ? actions[edge] : kPageSwipe;
+    // The head's pull comes before the top edge's action; the side edges
+    // keep theirs.
+    if (head_pull && edge >= 2) self->access_gesture_action = kHeadPull;
     self->access_gesture_tab = tab;
     self->access_gesture_eligible = true;
     self->access_gesture_pressed_object = pressed_object;

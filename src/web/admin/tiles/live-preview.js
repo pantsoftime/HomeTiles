@@ -150,6 +150,7 @@
         !isExplicitlyDisabledValue(rawIcon)) {
       iconName = 'video';
     }
+    if (previewKind === 'timer_tile') iconName = timerPreviewIcon(rawIcon, iconName);
     let climatePreviewState = null;
     if (previewKind === 'climate') {
       climatePreviewState = parseClimatePreviewPayload(
@@ -192,6 +193,9 @@
 
     resetTileClasses(tileElem, meta.css ? ['tile', meta.css] : ['tile']);
     if (type === '5') applySwitchPreviewLayout(tileElem, switchStyle, halfHeight, switchUpright);
+    const timerSeconds = previewKind === 'timer_tile'
+      ? timerLengthSeconds(prefix) : 0;
+    if (previewKind === 'timer_tile') applyTimerPreviewLayout(tileElem, timerSeconds);
     tileElem.style.background = '';
     delete tileElem.dataset.bgOpacity;
     tileElem.dataset.type = type;
@@ -282,7 +286,8 @@
               ? devicePreviewColor(deviceKind, devicePreviewState)
               : (previewKind === 'binary_sensor'
                 ? binarySensorPreviewColor(binarySensorPreviewState)
-                : (calendarTile ? calendarPreviewIconColor(calendarTile) : '')))), ruleFill);
+                : (calendarTile ? calendarPreviewIconColor(calendarTile)
+                  : (previewKind === 'timer_tile' ? TIMER_PREVIEW_AMBER : ''))))), ruleFill);
       if (typeof setPreviewRuleFill === 'function') setPreviewRuleFill(tileElem, ruleFill);
       // A matching rule shows its own icon (tile_rule_icon.h); weather icons
       // keep their own.
@@ -298,7 +303,8 @@
         titleFromEntity(cameraEntity);
     }
     if (calendarTile) displayTitle = calendarPreviewTitle(calendarTile, displayTitle);
-    if (displayTitle) {
+    // The Timer tile shows its name at the bottom (timerPreviewHtml).
+    if (displayTitle && previewKind !== 'timer_tile') {
       html += '<div class="tile-title" id="' + tileId + '-title">' +
         tileTitleHtml(displayTitle) + '</div>';
     }
@@ -391,6 +397,7 @@
     }
 
     if (previewKind === 'switch') html += switchPreviewExtraHtml(switchStyle, halfHeight);
+    if (previewKind === 'timer_tile') html += timerPreviewHtml(title, timerSeconds, tileId + '-title');
 
     html += getTileResizeHandlesHtml(type);
     // A title or icon moves the clock down (clock/renderer.cpp).
@@ -414,7 +421,8 @@
         mediaEntity ? (sensorMetaCache.mediaValues?.[mediaEntity] ?? '') : ''), {
         sensor_entity: mediaEntity,
         span_w: tileSpan('span_w'),
-        span_h: tileSpan('span_h')
+        span_h: tileSpan('span_h'),
+        key_code: mediaTileOptionsFromInputs(prefix)
       }, iconName, mediaEntity ? (sensorMetaCache.names?.[mediaEntity] || '') : '');
     }
     if (previewKind === 'power_flow' && typeof applyPowerFlowPreview === 'function') {

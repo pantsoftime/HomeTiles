@@ -14,6 +14,7 @@
 #include <esp_ldo_regulator.h>
 #include <string.h>
 
+#include "src/devices/common/p4_dsi_readout.h"
 #include "src/devices/waveshare_4b/dsi_display.h"
 #include "src/devices/waveshare_4b/panel_probe.h"
 #include "src/devices/waveshare_4b/waveshare_sdmmc.h"
@@ -35,7 +36,7 @@ constexpr int kPanelPowerLdoVoltageMv = 3300;
 
 // Timings and init table of the fitted panel (ST7703 or JD9365DA).
 const DisplayConfig* g_panel_cfg = &SCREEN_DEFAULT;
-Arduino_DSI_Display* g_gfx = nullptr;
+DeviceWaveshare4B::DsiDisplay* g_gfx = nullptr;
 esp_lcd_touch_handle_t g_touch = nullptr;
 i2c_master_bus_handle_t g_i2c_bus = nullptr;
 esp_ldo_channel_handle_t g_panel_power_ldo = nullptr;
@@ -336,9 +337,27 @@ void DeviceWaveshare4B::displayPushPixels(int32_t x, int32_t y, int32_t w, int32
     return;
   }
 
+  // A narrow area (a dragged control) waits until the panel's read-out is
+  // clear of its rows (p4_dsi_readout.h); full-width bands go at once, and a
+  // frame drawn out of sight is not read. The panel rows per rotation are
+  // those Arduino_DSI_Display writes back from the cache.
+  const bool narrow = p4_dsi_readout::narrow(w, g_gfx->width());
+  int32_t rows = 0;
+  if (narrow && !g_gfx->hiddenFrame()) {
+    const uint8_t rotation = g_gfx->getRotation() & 0x03;
+    const int32_t panel_rows = (rotation & 0x01) ? g_gfx->width() : g_gfx->height();
+    int32_t first_row = y;
+    rows = h;
+    if (rotation == 1) { first_row = x; rows = w; }
+    else if (rotation == 2) first_row = panel_rows - y - h;
+    else if (rotation == 3) { first_row = panel_rows - x - w; rows = w; }
+    p4_dsi_readout::beforeWrite(first_row, rows);
+  }
+  const uint32_t copy_start_us = micros();
   g_gfx->draw16bitRGBBitmap((int16_t)x, (int16_t)y,
                             const_cast<uint16_t*>(data),
                             (int16_t)w, (int16_t)h);
+  if (rows > 0) p4_dsi_readout::afterWrite(rows, micros() - copy_start_us);
 }
 
 void DeviceWaveshare4B::displayPushPixelsDMA(int32_t x, int32_t y, int32_t w, int32_t h,
@@ -584,10 +603,22 @@ void DeviceWaveshare4B::displayPowerSaveOff() {
   apply_backlight(g_brightness);
 }
 
+// Also the last flush of a frame (display_manager commit_display_if_last): a
+// frame drawn out of sight is shown now.
 void DeviceWaveshare4B::displayWaitDisplay() {
   if (g_gfx) {
     g_gfx->flush();
+    g_gfx->showHiddenFrame();
   }
+}
+
+// One whole frame drawn out of sight and shown at its last flush
+// (DsiDisplay::beginHiddenFrame): a popup changing its color or a new cover
+// comes up in one piece; the caller redraws the screen. Not while the camera
+// full screen owns the framebuffer.
+bool DeviceWaveshare4B::displayBeginAtomicFrame(const char* reason) {
+  (void)reason;
+  return g_gfx && !g_full_active && g_gfx->beginHiddenFrame();
 }
 
 void DeviceWaveshare4B::prepareForRestart() {

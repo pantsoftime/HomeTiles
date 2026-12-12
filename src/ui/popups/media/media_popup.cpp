@@ -10,6 +10,7 @@
 // disc, the title names the level, the X closes). The library protocol is
 // memooox3's (PR #87, media_browse.cpp).
 #include "src/ui/popups/media/media_popup.h"
+#include "src/devices/hidden_ui_frame.h"
 
 #include <ArduinoJson.h>
 #include <esp_heap_caps.h>
@@ -24,6 +25,7 @@
 #include "src/core/config/config_manager.h"
 #include "src/core/config/tile_radius.h"
 #include "src/core/i18n/i18n.h"
+#include "src/devices/device.h"
 #include "src/fonts/ui_fonts.h"
 #include "src/network/mqtt/mqtt_handlers.h"
 #include "src/tiles/icons/mdi_icons.h"
@@ -33,6 +35,8 @@
 #include "src/types/media/controls.h"
 #include "src/types/media/playing_bars.h"
 #include "src/types/media/state_icon.h"
+#include "src/types/media/state_label.h"
+#include "src/types/media/volume_curve.h"
 #include "src/ui/navigation/view_navigation.h"
 #include "src/ui/popups/camera/camera_popup.h"
 #include "src/ui/popups/climate/climate_popup.h"
@@ -52,6 +56,7 @@
 #include "src/ui/popups/popup_surface.h"
 #include "src/ui/popups/sensor/sensor_popup.h"
 #include "src/ui/popups/weather/weather_popup.h"
+#include "src/ui/shared/slider_follow.h"
 #include "src/ui/shared/title_label.h"
 #include "src/ui/tabs/settings/settings_style.h"
 #include "src/ui/shared/ui_surface_style.h"
@@ -241,6 +246,10 @@ void set_shown(lv_obj_t* obj, bool shown) {
   else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
+// Home Assistant's inactive player (frontend stateActive): off or standby. It
+// reports no volume and no title; its controls are only "turn on".
+bool player_off(const String& state) { return media_controls::is_off(state.c_str()); }
+
 static bool popup_text_same(String a, String b) {
   a.trim();
   b.trim();
@@ -248,22 +257,6 @@ static bool popup_text_same(String a, String b) {
 }
 
 const i18n::Strings& texts() { return i18n::strings(configManager.getConfig().language); }
-
-// The player's state on the value line under the title (empty: the classic
-// header).
-const char* media_state_text(const String& raw_state) {
-  String state = raw_state;
-  state.trim();
-  state.toLowerCase();
-  const auto& tr = texts();
-  if (state == "playing") return tr.media_state_playing;
-  if (state == "paused") return tr.media_state_paused;
-  if (state == "idle") return tr.media_state_idle;
-  if (state == "standby") return tr.media_state_standby;
-  if (state == "off") return tr.media_state_off;
-  if (state == "on") return tr.light_on;
-  return i18n::entity_state_label(configManager.getConfig().language, state);
-}
 
 // ---- Colors (the popup control rule, popup_nav_style.h) ----------------------
 struct MediaColors {
@@ -306,9 +299,13 @@ uint32_t colors_key(const MediaColors& c) {
 }
 
 // ---- Context ------------------------------------------------------------------
-enum class MediaView : uint8_t { Player, Library, Source, Group };
+// Actions: the menu of a player that offers on/off or stop but none of the
+// lists (its box with the buttons, no rows).
+enum class MediaView : uint8_t { Player, Library, Source, Group, Actions };
 
-enum class MediaAction : uint8_t { PlayPause, Previous, Next, Shuffle, Repeat, Group, Source, Library, Back, Menu, Stop };
+enum class MediaAction : uint8_t {
+  PlayPause, Previous, Next, Shuffle, Repeat, Group, Source, Library, Back, Menu, Stop, Power
+};
 
 // The v0.9.3 popup's lv_slider (user 2026-10-22: the b487-b494 sliders that
 // drew their own knob jittered; "wieder wie vorher"): LVGL draws the filled
@@ -351,6 +348,10 @@ struct MediaPopupContext {
   lv_draw_buf_t* menu_shadow_parts[8] = {};  // while the popup is open (build_menu_shadow)
   lv_obj_t* menu_back = nullptr;
   lv_obj_t* menu_tabs[3] = {};
+  // On/off and stop in the menu's bottom row before the lists' buttons
+  // (#179, user 2026-12-11, mockup media-power); the menu's stop is
+  // stop_label's button.
+  lv_obj_t* menu_power = nullptr;
   lv_obj_t* group_badge = nullptr;  // the speakers tab's number of joined players
   uint32_t menu_rows_key = 0;  // what the rows show (menu_rows_of); 0: none
   lv_obj_t* volume_value_label = nullptr;
@@ -376,6 +377,9 @@ struct MediaPopupContext {
   lv_obj_t* play_pause_label = nullptr;
   lv_obj_t* next_label = nullptr;
   lv_obj_t* stop_label = nullptr;
+  // On/off on the card in the bottom left corner while the player is off
+  // (the menu has it while the player runs).
+  lv_obj_t* power_label = nullptr;
   lv_obj_t* repeat_label = nullptr;
   lv_obj_t* volume_icon_label = nullptr;
   MediaSlider seek_slider;
@@ -402,6 +406,11 @@ struct MediaPopupContext {
   uint32_t media_position_received_ms = 0;
   bool seek_dragging = false;
   bool volume_dragging = false;
+  // The volume let go on the bar, kept until Home Assistant reports it or
+  // for kVolumeHoldMs (a report still carrying the old volume made the knob
+  // jump back; AGENTS.md slider rule); -1 without one.
+  int32_t volume_hold_pct = -1;
+  uint32_t volume_hold_since_ms = 0;
   // The playing bars move only while Home Assistant reports "playing" (not
   // on the play button's own immediate switch).
   bool reported_playing = false;
@@ -593,7 +602,7 @@ static void update_cover(MediaPopupContext* ctx, const lv_image_dsc_t* cover_dsc
 }
 
 // ---- Sliders ---------------------------------------------------------------------
-// Steps as in v0.9.3: 0..100 volume, 0..1000 position.
+// 1000 steps for both bars; the volume bar carries its curve (volume_curve.h).
 void slider_show(MediaSlider& slider, float fraction) {
   if (!slider.input) return;
   if (fraction < 0.0f) fraction = 0.0f;
@@ -670,17 +679,17 @@ void make_slider(MediaSlider& slider, lv_obj_t* parent, const MediaColors& c, in
   lv_obj_set_style_opa(slider.input, LV_OPA_30, LV_PART_MAIN | LV_STATE_DISABLED);
   lv_obj_set_ext_click_area(slider.input, click_pad);
   lv_obj_remove_flag(slider.input, LV_OBJ_FLAG_SCROLLABLE);
+  // The knob follows the finger's way (slider_follow.h); before the handler.
+  slider_follow::attach(slider.input);
   for (lv_event_code_t code : {LV_EVENT_VALUE_CHANGED, LV_EVENT_RELEASED, LV_EVENT_PRESS_LOST}) {
     lv_obj_add_event_cb(slider.input, handler, code, ctx);
   }
 }
 
 // ---- Volume -----------------------------------------------------------------------
+// By the knob's place on the bar (volume_curve::icon_level, also the tile's).
 static uint8_t volume_icon_bucket_for_percent(int32_t pct, bool muted) {
-  if (muted || pct <= 0) return 0;
-  if (pct < 35) return 1;
-  if (pct < 70) return 2;
-  return 3;
+  return static_cast<uint8_t>(volume_curve::icon_level(static_cast<int>(pct), muted));
 }
 
 static const char* volume_icon_for_bucket(uint8_t bucket) {
@@ -698,7 +707,14 @@ static void set_volume_widgets(MediaPopupContext* ctx, int32_t pct, bool muted, 
   if (pct > 100) pct = 100;
   ctx->is_muted = muted || pct == 0;
   if (pct > 0) ctx->last_volume_pct = pct;
-  if (update_slider) slider_show(ctx->volume_slider, ctx->is_muted ? 0.0f : static_cast<float>(pct) / 100.0f);
+  // The bar's place of the volume on its curve (volume_curve.h). The knob
+  // stays where the finger left it while that place shows this percent (one
+  // percent is up to ~9 px in the curve's quiet part; b799 snapped to it).
+  if (update_slider) {
+    const float place = ctx->is_muted ? 0.0f : volume_curve::position_of(static_cast<float>(pct) / 100.0f);
+    const float shown = slider_input_fraction(ctx->volume_slider);
+    slider_show(ctx->volume_slider, !ctx->is_muted && volume_curve::percent_at(shown) == pct ? shown : place);
+  }
   if (ctx->volume_icon_label) {
     const uint8_t bucket = volume_icon_bucket_for_percent(pct, ctx->is_muted);
     if (ctx->shown_volume_icon != bucket) {
@@ -715,8 +731,10 @@ static void set_volume_widgets(MediaPopupContext* ctx, int32_t pct, bool muted, 
   }
 }
 
-// As in v0.9.3: the reported volume shows at once; only a drag in progress
-// keeps the finger's value.
+// The reported volume shows at once; a drag in progress keeps the finger's
+// value, and the value let go stays until Home Assistant reports it (at most
+// kVolumeHoldMs).
+constexpr uint32_t kVolumeHoldMs = 5000;
 static void update_volume(MediaPopupContext* ctx, const MediaPopupInit& init) {
   if (!ctx || !ctx->volume_slider.input) return;
   ctx->has_volume = init.has_volume;
@@ -729,6 +747,10 @@ static void update_volume(MediaPopupContext* ctx, const MediaPopupInit& init) {
   int32_t pct = static_cast<int32_t>(volume * 100.0f + 0.5f);
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
+  if (ctx->volume_hold_pct >= 0) {
+    if (pct != ctx->volume_hold_pct && millis() - ctx->volume_hold_since_ms < kVolumeHoldMs) return;
+    ctx->volume_hold_pct = -1;
+  }
   set_volume_widgets(ctx, pct, init.is_muted);
 }
 
@@ -881,12 +903,15 @@ void set_line(MediaPopupContext* ctx, lv_obj_t* clip, lv_obj_t* label, const Str
 
 static void apply_media_text(MediaPopupContext* ctx, const MediaPopupInit& init) {
   if (!ctx || !ctx->media_title_label) return;
-  String media_title = init.media_title;
+  const MediaExtras& extras = extras_of(init.entity_id);
+  // An off player shows nothing beside its cover (user 2026-12-11, like Home
+  // Assistant); the head says "Off".
+  const bool off = player_off(extras.state);
+  String media_title = off ? String() : init.media_title;
   media_title.trim();
-  if (!media_title.length()) {
+  if (!media_title.length() && !off) {
     media_title = texts().media_no_playback;
   }
-  const MediaExtras& extras = extras_of(init.entity_id);
   String artist = extras.artist;
   String album = extras.album;
   artist.trim();
@@ -909,6 +934,7 @@ static void apply_media_text(MediaPopupContext* ctx, const MediaPopupInit& init)
   }
   if (popup_text_same(line2, media_title)) line2 = "";
   if (popup_text_same(line3, media_title)) line3 = "";
+  if (off) line2 = line3 = "";
   if (media_title == ctx->shown_title && line2 == ctx->shown_line2 && line3 == ctx->shown_line3) return;
   ctx->shown_title = media_title;
   ctx->shown_line2 = line2;
@@ -920,7 +946,7 @@ static void apply_media_text(MediaPopupContext* ctx, const MediaPopupInit& init)
   ctx->line_phase = 0;
   ctx->line_phase_ms = lv_tick_get();
   const int width = lv_obj_get_style_width(ctx->title_clip, LV_PART_MAIN);
-  if (!ctx->centered) {
+  if (!ctx->centered && media_title.length()) {
     // Beside the cover the title wraps to two lines first; a longer title
     // moves on one line.
     const lv_font_t* font = popup_layout::font32();
@@ -992,9 +1018,10 @@ static void set_control_enabled(lv_obj_t* obj, bool enabled) {
 // dim (LV_OPA_30, set at creation) and the handlers check `available`.
 static void apply_availability(MediaPopupContext* ctx) {
   for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->stop_label,
-                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label}) {
+                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label, ctx->power_label}) {
     set_control_enabled(label ? lv_obj_get_parent(label) : nullptr, ctx->available);
   }
+  set_control_enabled(ctx->menu_power, ctx->available);
   set_control_enabled(ctx->menu_button, ctx->available);
   if (!ctx->available) {
     slider_set_enabled(ctx->volume_slider, false);
@@ -1025,6 +1052,22 @@ bool menu_view_offered(const MediaPopupContext* ctx, MediaView view) {
 // The switch's order (user 2026-10-22 mockup): speakers, source, library.
 constexpr MediaView kMenuViews[] = {MediaView::Group, MediaView::Source, MediaView::Library};
 
+// On/off like Home Assistant's media dialog (media_controls::power, #179).
+bool power_offered(const MediaExtras& x) {
+  return media_controls::power(x.state.c_str(), x.has_features, x.features) != media_controls::Power::None;
+}
+
+bool stop_offered(const MediaExtras& x) {
+  return media_controls::shown(x.state.c_str(), x.has_features, x.features).stop;
+}
+
+bool any_list_offered(const MediaPopupContext* ctx) {
+  for (MediaView view : kMenuViews) {
+    if (menu_view_offered(ctx, view)) return true;
+  }
+  return false;
+}
+
 // The controls the player offers in its state, like Home Assistant's own
 // media card (media_controls::shown, also the tile's; user 2026-12-03: an
 // idle player showed every button). An older Bridge sends no features:
@@ -1035,9 +1078,12 @@ static void apply_extras(MediaPopupContext* ctx) {
   const uint32_t f = x.features;
   auto button = [](lv_obj_t* label) { return label ? lv_obj_get_parent(label) : nullptr; };
   const media_controls::Shown shown = media_controls::shown(x.state.c_str(), known, f);
-  // Stop in the bottom left corner (build_player), like Home Assistant's
-  // extra stop button under its player window's controls.
-  set_shown(button(ctx->stop_label), shown.stop);
+  // An off player (user 2026-12-11, like Home Assistant): on/off in the card's
+  // bottom left corner, no volume, no bars; stop and on/off of a running
+  // player are in the menu (show_menu_head).
+  const bool off = player_off(x.state);
+  set_shown(button(ctx->power_label), off && power_offered(x));
+  set_shown(ctx->bars, !off);
   set_shown(button(ctx->shuffle_label), shown.shuffle && x.has_shuffle);
   style_toggle(ctx->shuffle_label, ctx->colors, x.shuffle);
   const bool repeat_on = x.repeat.length() && !x.repeat.equalsIgnoreCase("off");
@@ -1047,12 +1093,12 @@ static void apply_extras(MediaPopupContext* ctx) {
   set_shown(button(ctx->previous_label), shown.previous);
   set_shown(button(ctx->next_label), shown.next);
   set_shown(button(ctx->play_pause_label), shown.play_pause);
-  set_shown(button(ctx->volume_icon_label), !known || (f & (kFeatureVolumeMute | kFeatureVolumeSet)));
-  slider_set_shown(ctx->volume_slider, !known || (f & kFeatureVolumeSet));
-  set_shown(ctx->volume_value_label, !known || (f & kFeatureVolumeSet));
-  // The menu button only while the player offers one of the menu's lists.
-  bool menu = false;
-  for (MediaView view : kMenuViews) menu = menu || menu_view_offered(ctx, view);
+  set_shown(button(ctx->volume_icon_label), !off && (!known || (f & (kFeatureVolumeMute | kFeatureVolumeSet))));
+  slider_set_shown(ctx->volume_slider, !off && (!known || (f & kFeatureVolumeSet)));
+  set_shown(ctx->volume_value_label, !off && (!known || (f & kFeatureVolumeSet)));
+  // The menu button while the player offers one of the menu's lists, on/off
+  // or stop.
+  const bool menu = any_list_offered(ctx) || power_offered(x) || stop_offered(x);
   set_shown(ctx->menu_button, menu || ctx->view != MediaView::Player);
 }
 
@@ -1077,6 +1123,7 @@ void reset_player_parts(MediaPopupContext* ctx) {
   ctx->seek_current_label = ctx->seek_duration_label = nullptr;
   ctx->shuffle_label = ctx->previous_label = ctx->play_pause_label = ctx->next_label = nullptr;
   ctx->stop_label = ctx->repeat_label = ctx->volume_icon_label = ctx->volume_value_label = nullptr;
+  ctx->power_label = nullptr;
   ctx->seek_slider = MediaSlider();
   ctx->volume_slider = MediaSlider();
   ctx->lines.clear();
@@ -1214,29 +1261,29 @@ static void build_player(MediaPopupContext* ctx, bool centered) {
   lv_obj_set_style_bg_opa(play, LV_OPA_COVER, LV_PART_MAIN | LV_STATE_PRESSED);
   lv_obj_set_style_text_color(ctx->play_pause_label, lv_color_hex(c.card), 0);
 
-  // Volume (user 2026-10-22 mockup): the mute icon, the bar and the number
-  // symmetric around play, moved in by kVolumeInward (the bar a little
-  // shorter) so the menu button has room in the corner; the number fixed and
-  // centred in its column like the mute icon in its own.
-  const int mute_x = cx(0) + ml::kVolumeInward;
+  // Volume: the mute icon in the bottom left corner on the edge L, where stop
+  // was before it moved into the menu (#179, user 2026-12-11: a longer bar
+  // for quiet music); the number fixed and centred in its column, moved in by
+  // kVolumeInward so the menu button has room in the corner.
+  const int mute_x = L;
   const int value_x = cx(4) - ml::kVolumeInward;
   lv_obj_t* mute = round_button(ctx->player, c, ml::kButton, "volume-medium", c.control_icon, &ctx->volume_icon_label);
   lv_obj_set_pos(mute, mute_x, ml::kVolumeTop);
   lv_obj_add_event_cb(mute, on_volume_mute_click, LV_EVENT_CLICKED, ctx);
   const int volume_x = mute_x + ml::kButton + g;
+  // 1000 steps: the curve (volume_curve.h) gives 0..30 % two thirds of the bar.
   make_slider(ctx->volume_slider, ctx->player, c, volume_x, ml::kVolumeTop + ml::kButton / 2, value_x - g - volume_x,
-              ml::kVolumeHeight, ml::kVolumeKnob, 100, popup_layout::scale(20), on_volume_slider_event, ctx);
+              ml::kVolumeHeight, ml::kVolumeKnob, 1000, popup_layout::scale(20), on_volume_slider_event, ctx);
   ctx->volume_value_label = add_text(ctx->player, popup_layout::font20(), c.secondary, "");
   lv_obj_set_width(ctx->volume_value_label, ml::kButton);
   lv_obj_set_style_text_align(ctx->volume_value_label, LV_TEXT_ALIGN_CENTER, 0);
   lv_obj_set_pos(ctx->volume_value_label, value_x,
                  ml::kVolumeTop + ml::kButton / 2 - line_height(popup_layout::font20()) / 2);
-  // Stop (#160, mockup media-stop): like Home Assistant's player window
-  // (frontend #54794) not in the main row but an extra button, here in the
-  // bottom left corner on the edge L, mirrored to the menu button. Hidden
-  // until apply_extras finds the stop bit while the player plays or pauses;
-  // the open menu covers it like the volume row.
-  lv_obj_add_flag(control_button(ctx, L, ml::kVolumeTop, "stop", MediaAction::Stop, &ctx->stop_label),
+  // On/off of an off player in the bottom left corner on the edge L (#179,
+  // user 2026-12-11: "immer unten links"; the menu has it at the same place
+  // while the player runs). Home Assistant's icon (mdiPowerStandby). The
+  // volume row is hidden then (apply_extras).
+  lv_obj_add_flag(control_button(ctx, L, ml::kVolumeTop, "power-standby", MediaAction::Power, &ctx->power_label),
                   LV_OBJ_FLAG_HIDDEN);
   build_menu(ctx);
   // The menu button in the bottom right corner on the edge L: three dots, a
@@ -1281,7 +1328,7 @@ static void show_head(MediaPopupContext* ctx) {
   hometiles_title::set(ctx->title_label, ctx->title.c_str());
   lv_label_set_text(ctx->icon_label, head_icon(ctx, extras_of(ctx->entity_id).state).c_str());
   lv_obj_set_style_text_color(ctx->icon_label, lv_color_hex(ctx->icon_color), 0);
-  lv_label_set_text(ctx->value_label, media_state_text(extras_of(ctx->entity_id).state));
+  lv_label_set_text(ctx->value_label, media_state_label::text(extras_of(ctx->entity_id).state));
   popup_layout::alignHeader(ctx->card, ctx->title_label, ctx->icon_label);
   apply_extras(ctx);
   if (popup_visible(ctx)) sync_popup_shell();
@@ -1586,7 +1633,7 @@ void build_group(MediaPopupContext* ctx) {
   const bool playing = x.state.equalsIgnoreCase("playing");
   const bool paused = x.state.equalsIgnoreCase("paused");
   // What the group plays: its state and, playing or paused, the song.
-  String now = media_state_text(x.state);
+  String now = media_state_label::text(x.state);
   if ((playing || paused) && ctx->shown_title.length()) {
     now += now.length() ? " \xC2\xB7 " : "";
     now += ctx->shown_title;
@@ -1599,7 +1646,7 @@ void build_group(MediaPopupContext* ctx) {
     const MediaGroupCandidate& candidate = x.candidates[i];
     const bool joined = contains(x.members, candidate.entity_id);
     group_row(ctx, joined ? group_icon : "speaker", candidate.name.c_str(),
-              joined ? now : String(media_state_text(candidate.state)), joined, false, static_cast<intptr_t>(i));
+              joined ? now : String(media_state_label::text(candidate.state)), joined, false, static_cast<intptr_t>(i));
   }
 }
 
@@ -1666,6 +1713,7 @@ void delete_menu(MediaPopupContext* ctx) {
   drop_later(ctx, ctx->list_box);
   drop_later(ctx, ctx->list_shield);
   ctx->list_box = ctx->list_shield = ctx->menu_title = ctx->menu_back = ctx->group_badge = nullptr;
+  ctx->menu_power = ctx->stop_label = nullptr;
   for (lv_obj_t*& tab : ctx->menu_tabs) tab = nullptr;
 }
 
@@ -1861,13 +1909,18 @@ static void build_menu(MediaPopupContext* ctx) {
   lv_obj_set_style_bg_color(rule, lv_color_hex(c.text), 0);
   lv_obj_set_style_bg_opa(rule, settings_style::kSeparatorOpa, 0);
 
-  // The switch in the volume row: speakers, source, library in the previous,
-  // play and next columns.
-  auto cx = [&](int k) { return W / 2 + (k - 2) * ml::kStep - ml::kButton / 2; };
+  // The bottom row (#179, user 2026-12-11): on/off, stop (#160, from the
+  // card's corner), then the switch (speakers, source, library), placed by
+  // show_menu_head with what the player offers.
+  ctx->menu_power = round_button(ctx->list_box, c, ml::kButton, "power-standby", c.control_icon, nullptr);
+  lv_obj_add_event_cb(ctx->menu_power, on_media_command, LV_EVENT_CLICKED,
+                      reinterpret_cast<void*>(static_cast<intptr_t>(MediaAction::Power)));
+  lv_obj_t* stop = round_button(ctx->list_box, c, ml::kButton, "stop", c.control_icon, &ctx->stop_label);
+  lv_obj_add_event_cb(stop, on_media_command, LV_EVENT_CLICKED,
+                      reinterpret_cast<void*>(static_cast<intptr_t>(MediaAction::Stop)));
   for (size_t k = 0; k < sizeof(kMenuViews) / sizeof(kMenuViews[0]); ++k) {
     const MediaView view = kMenuViews[k];
     lv_obj_t* tab = round_button(ctx->list_box, c, ml::kButton, menu_view_icon(view), c.control_icon, nullptr);
-    lv_obj_set_pos(tab, cx(static_cast<int>(k) + 1) - m.box_offset, ml::kVolumeTop - m.top);
     const MediaAction action = view == MediaView::Group    ? MediaAction::Group
                                : view == MediaView::Source ? MediaAction::Source
                                                            : MediaAction::Library;
@@ -1923,6 +1976,24 @@ static void show_menu_head(MediaPopupContext* ctx) {
     popup_nav_style::set_bg(tab, c.control, on ? c.control_opa : LV_OPA_TRANSP, LV_PART_MAIN);
     popup_nav_style::set_bg(tab, on ? c.raised : c.control, on ? c.raised_opa : c.control_opa,
                             LV_PART_MAIN | LV_STATE_PRESSED);
+  }
+  // The bottom row: what the player offers, spread evenly from the edge L to
+  // the menu button (user 2026-12-11, mockup media-power: on/off first, stop
+  // second, then the lists).
+  const MediaExtras& x = extras_of(ctx->entity_id);
+  lv_obj_t* stop = ctx->stop_label ? lv_obj_get_parent(ctx->stop_label) : nullptr;
+  set_shown(ctx->menu_power, power_offered(x));
+  set_shown(stop, stop_offered(x));
+  lv_obj_t* row[2 + sizeof(kMenuViews) / sizeof(kMenuViews[0])] = {};
+  size_t count = 0;
+  for (lv_obj_t* item : {ctx->menu_power, stop, ctx->menu_tabs[0], ctx->menu_tabs[1], ctx->menu_tabs[2]}) {
+    if (item && !lv_obj_has_flag(item, LV_OBJ_FLAG_HIDDEN)) row[count++] = item;
+  }
+  const int L = ml::kEdge;
+  const int span = popup_layout::kCardWidth - 2 * L - ml::kButton;
+  for (size_t k = 0; k < count; ++k) {
+    lv_obj_set_pos(row[k], L + span * static_cast<int>(k) / static_cast<int>(count) - m.box_offset,
+                   ml::kVolumeTop - m.top);
   }
   show_group_badge(ctx);
   if (ctx->menu_button) lv_obj_move_foreground(ctx->menu_button);
@@ -2029,6 +2100,9 @@ static void toggle_menu(MediaPopupContext* ctx) {
   for (MediaView candidate : kMenuViews) {
     if (view == MediaView::Player && menu_view_offered(ctx, candidate)) view = candidate;
   }
+  // Only on/off or stop: the menu with its buttons and no list.
+  const MediaExtras& x = extras_of(ctx->entity_id);
+  if (view == MediaView::Player && (power_offered(x) || stop_offered(x))) view = MediaView::Actions;
   if (view != MediaView::Player) open_view(ctx, view);
 }
 
@@ -2090,13 +2164,23 @@ static void on_media_command(lv_event_t* e) {
       break;
     }
     case MediaAction::Stop: {
-      // Like play/pause: the play icon at once, the next state packet corrects it.
+      // Like play/pause: the play icon at once, the next state packet corrects
+      // it. From the menu (#179): the menu closes onto the player.
       const float position = current_media_position(ctx);
       ctx->is_playing = false;
       ctx->media_position = position;
       ctx->media_position_received_ms = millis();
       set_icon(ctx->play_pause_label, "play");
       mqttPublishMediaCommand(ctx->entity_id.c_str(), "stop");
+      if (ctx->view != MediaView::Player) open_view(ctx, MediaView::Player);
+      break;
+    }
+    case MediaAction::Power: {
+      // #179: turn on an off player, turn off a running one (Bridge
+      // MEDIA_COMMAND_ALIASES turn_on / turn_off); the menu closes.
+      const bool turn_on = player_off(extras_of(ctx->entity_id).state);
+      mqttPublishMediaCommand(ctx->entity_id.c_str(), turn_on ? "turn_on" : "turn_off");
+      if (ctx->view != MediaView::Player) open_view(ctx, MediaView::Player);
       break;
     }
     case MediaAction::Previous: mqttPublishMediaCommand(ctx->entity_id.c_str(), "previous"); break;
@@ -2124,16 +2208,18 @@ static void on_media_command(lv_event_t* e) {
   }
 }
 
-// One step of a volume drag (0..1 of the bar), as in v0.9.3: LVGL moves the
-// knob, the number and the icon follow, the lift publishes.
+// One step of a volume drag (the place on the bar, 0..1): LVGL moves the knob
+// (following the finger, slider_follow.h), the number and the icon follow
+// the volume on the bar's curve (volume_curve.h), the lift publishes and
+// keeps the value until Home Assistant reports it.
 static void apply_volume_drag(MediaPopupContext* ctx, float fraction, bool released) {
-  if (fraction < 0.0f) fraction = 0.0f;
-  if (fraction > 1.0f) fraction = 1.0f;
-  const int32_t raw = static_cast<int32_t>(fraction * 100.0f + 0.5f);
+  const int32_t raw = volume_curve::percent_at(fraction);
   ctx->volume_dragging = !released;
   const bool was_muted = ctx->is_muted;
   set_volume_widgets(ctx, raw, raw == 0, false);
   if (!released) return;
+  ctx->volume_hold_pct = raw;
+  ctx->volume_hold_since_ms = millis();
   mqttPublishMediaVolume(ctx->entity_id.c_str(), static_cast<float>(raw) / 100.0f);
   const MediaExtras& x = extras_of(ctx->entity_id);
   // A muted player plays again at the chosen volume.
@@ -2258,6 +2344,19 @@ static void on_overlay_delete(lv_event_t* e) {
 }
 
 // ---- Applying the tile's state ---------------------------------------------------
+// Another cover or other colors redraw the whole open popup. The S3 RGB
+// panels draw that frame hidden and show it at once, like the popups that
+// take their tile's color (tile_icon_source show_popup_color_step): drawn
+// into the shown frame it came up band by band (user 2026-12-09, S3 log
+// b746: a screen-sized area of 77-92 ms after every cover).
+static void draw_next_frame_hidden(const MediaPopupContext* ctx) {
+#if defined(DEVICE_HIDDEN_UI_FRAME)
+  if (!popup_visible(ctx)) return;
+  if (DeviceImpl::displayBeginAtomicFrame("media-popup")) hidden_ui_frame_redraw_all();
+#else
+  (void)ctx;
+#endif
+}
 static void apply_init_to_context(MediaPopupContext* ctx, const MediaPopupInit& init) {
   if (!ctx) return;
   const ui_theme::SurfaceScope popup_scope = body_scope(ctx);
@@ -2267,6 +2366,8 @@ static void apply_init_to_context(MediaPopupContext* ctx, const MediaPopupInit& 
     ctx->seek_dragging = false;
     ctx->volume_dragging = false;
   }
+  const uint32_t bg_before = ctx->bg_color;
+  const uint32_t colors_before = ctx->built_colors;
   ctx->bg_color = init.bg_color ? init.bg_color : ui_theme::popup_card();
   ctx->icon_color = init.icon_color;
   String title = init.title;
@@ -2290,6 +2391,10 @@ static void apply_init_to_context(MediaPopupContext* ctx, const MediaPopupInit& 
   if (!ctx->player || ctx->centered != init.cover_centered || ctx->built_colors != colors_key(ctx->colors)) {
     build_player(ctx, init.cover_centered);
     if (ctx->view != MediaView::Player) rebuild_list(ctx, true);
+  }
+  if (bg_before != ctx->bg_color || colors_before != colors_key(ctx->colors) ||
+      (init.cover_dsc && init.cover_hash != ctx->cover_hash)) {
+    draw_next_frame_hidden(ctx);
   }
   if (ctx->fallback_icon) lv_label_set_text(ctx->fallback_icon, ctx->icon_char.c_str());
 
@@ -2399,7 +2504,7 @@ static void recolor_player(MediaPopupContext* ctx) {
   recolor_slider(ctx->seek_slider, c);
   recolor_slider(ctx->volume_slider, c);
   for (lv_obj_t* label : {ctx->shuffle_label, ctx->previous_label, ctx->play_pause_label, ctx->stop_label,
-                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label}) {
+                          ctx->next_label, ctx->repeat_label, ctx->volume_icon_label, ctx->power_label}) {
     recolor_button(label ? lv_obj_get_parent(label) : nullptr, label, c);
   }
   // Shuffle and repeat in their state's color, their dots in the icon's.
@@ -2460,9 +2565,16 @@ static void prepare_media_popup_open(const MediaPopupInit& init) {
     const lv_image_dsc_t* cover = tile_renderer_find_media_cover(init.entity_id, cover_hash);
     update_cover(ctx, cover, cover_hash);
     apply_media_text(ctx, init);
+    // The same for what moves while the popup is closed: the first frame
+    // showed the position, times, volume and play symbol of the last
+    // closing, and they jumped a frame later (user 2026-12-09). The tile
+    // knows them at the press.
+    set_icon(ctx->play_pause_label, init.is_playing ? "pause" : "play");
+    update_seek(ctx, init);
+    update_volume(ctx, init);
   }
   // The state line is known before the body: the header keeps its shape.
-  lv_label_set_text(ctx->value_label, media_state_text(extras_of(init.entity_id).state));
+  lv_label_set_text(ctx->value_label, media_state_label::text(extras_of(init.entity_id).state));
   MediaPopupInit pending = init;
   pending.cover_dsc = nullptr;
   if (!defer_popup_body(ctx->card, ctx->title_label, ctx->icon_label,
@@ -2542,6 +2654,7 @@ void update_media_popup_cover(const char* entity_id, const lv_image_dsc_t* cover
   if (!g_media_popup_ctx->entity_id.equalsIgnoreCase(entity_id)) return;
   if (lv_obj_has_flag(g_media_popup_ctx->card, LV_OBJ_FLAG_HIDDEN)) return;
   const ui_theme::SurfaceScope popup_scope = body_scope(g_media_popup_ctx);
+  if (cover_dsc && cover_hash != g_media_popup_ctx->cover_hash) draw_next_frame_hidden(g_media_popup_ctx);
   update_cover(g_media_popup_ctx, cover_dsc, cover_hash);
 }
 

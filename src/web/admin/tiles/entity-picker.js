@@ -18,10 +18,16 @@
     ['datetime', 'date', 'time', 'input_datetime'], ['scene'], ['script'], ['button', 'input_button'],
     ['automation'], ['humidifier'], ['siren'], ['remote'], ['calendar'], ['vacuum']
   ];
-  // Lists the Bridge searches (entity_search.py LIST_DOMAINS).
+  // Lists the Bridge searches (entity_search.py LIST_DOMAINS and
+  // SEARCH_ONLY_DOMAINS): 'icon_sources' for an icon color's source entity,
+  // 'any' for a field that takes every entity (a message rule's).
   const ENTITY_REMOTE_LISTS = new Set(['sensors', 'binary_sensors', 'numbers', 'selects', 'datetimes',
     'weathers', 'switches', 'media', 'climates', 'covers', 'cameras', 'images', 'locks', 'alarm_panels', 'fans',
-    'energy', 'scenes', 'calendars', 'vacuums', 'places']);
+    'energy', 'scenes', 'calendars', 'vacuums', 'places', 'icon_sources', 'any']);
+  // The panel's own lists whose entries are entities: what 'any' shows
+  // without a Bridge that searches it.
+  const ENTITY_LOCAL_ENTITY_LISTS = ['sensors', 'binary_sensors', 'numbers', 'selects', 'datetimes', 'weathers',
+    'switches', 'media', 'climates', 'covers', 'cameras', 'locks', 'alarm_panels', 'fans', 'calendars', 'vacuums'];
   const ENTITY_REMOTE_DELAY_MS = 250;
   const ENTITY_REMOTE_POLL_MS = 120;
   const ENTITY_REMOTE_TIMEOUT_MS = 5000;
@@ -68,7 +74,9 @@
   // The entries of one list key, as {value, name, icon, entity}.
   function entityPickerEntries(data, list) {
     const raw = list === 'icon_sources' && typeof iconColorSourceEntries === 'function'
-      ? iconColorSourceEntries(data) : (data && data[list]);
+      ? iconColorSourceEntries(data)
+      : list === 'any' ? ENTITY_LOCAL_ENTITY_LISTS.flatMap(key => Array.isArray(data?.[key]) ? data[key] : [])
+        : (data && data[list]);
     const seen = new Set();
     const entries = [];
     for (const entry of Array.isArray(raw) ? raw : []) {
@@ -377,21 +385,31 @@
   // A closed field learns area and device of its entity from the Bridge,
   // once per entity; the first page often has it already.
   function entityPickerLookup(input) {
-    const list = input?.dataset?.entityPicker || '';
-    const value = input?.value || '';
+    entityPickerLearn(input?.dataset?.entityPicker || '', input?.value || '');
+  }
+
+  // The same for an entity that is in no field right now (a message rule in
+  // its list); `learned` runs once name and icon are known.
+  function entityPickerLearn(list, value, learned) {
     if (!value || !entityRemoteSupported || !ENTITY_REMOTE_LISTS.has(list) || entityRemoteAsked.has(value)) {
       return;
     }
     entityRemoteAsked.add(value);
     entityRemoteInBackground(async () => {
-      if (entityRemoteInfo.has(value)) return;
+      // An open list's page may have brought it meanwhile.
+      if (entityRemoteInfo.has(value)) {
+        if (learned) learned();
+        return;
+      }
       if (entityPickerOpen) {
         entityRemoteAsked.delete(value);
         return;
       }
       const answer = await entityRemoteSearch(list, value, ++entityRemoteGeneration, 0);
       const item = answer && (answer.r || []).find(entry => entry.v === value);
-      if (item) entityPickerShowRemote([item]);
+      if (!item) return;
+      entityPickerShowRemote([item]);
+      if (learned) learned();
     });
   }
 

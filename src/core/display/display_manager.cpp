@@ -1,3 +1,5 @@
+#include "src/ui/shared/area_join.h"
+#include "src/devices/hidden_ui_frame.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/display/display_flush_gate.h"
 #include "src/core/power/power_manager.h"
@@ -7,6 +9,7 @@
 #include "src/core/diagnostics/popup_timing.h"
 #include "src/tiles/config/grid_layout.h"
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY)
 #include "src/devices/active_device.h"
 #endif
@@ -170,7 +173,21 @@ static void tab5_note_flush(uint32_t pixels, uint32_t flush_us, uint32_t push_us
 // so a second buffer would bring no render/flush overlap anyway. If internal RAM
 // is too scarce we fall back to the previous PSRAM double buffer, so behaviour
 // is never worse than before.
+#if defined(CONFIG_IDF_TARGET_ESP32S3)
+// Every S3 build links about 42 KB of LVGL code into internal RAM
+// (tools/s3-lvgl-iram, b717; a test-build trial until 2026-12-10, now on
+// every S3 board: "the improvements belong on every device"). With the full reserve no SRAM band of 16 rows
+// fitted any more and the UI silently drew into the PSRAM double buffer
+// (b720 log: 4 bands per full frame, internal heap 98 KB free instead of the
+// expected 46 KB, PSRAM misses per frame doubled). The smaller reserve gives
+// the band SRAM back: 128 KB gave 33 rows and 15 bands per full frame (b729).
+// Every band costs about 0.6 ms on its own and walks each tile again (b734:
+// cover search 0.2 ms, layers 0.1, setup and waiting 0.2 per band), so 112 KB
+// gives 50 rows and 10 bands; the free internal heap drops by 16 KB.
+static constexpr size_t kInternalDrawReserveBytes = 112 * 1024;
+#else
 static constexpr size_t kInternalDrawReserveBytes = 150 * 1024;  // keep free for WiFi/SDIO/lwIP
+#endif
 // 72 KB on every board. The V2 with 100 KB (b588/b589, 40 rows) hung its PPA
 // rotation on a 614x71 piece of a wide tile drawn alone (crash log, user
 // 2026-10-28); with 72 KB that tile's pieces stay at most 58 rows.
@@ -189,11 +206,12 @@ static constexpr size_t kLargeDrawPsramReserveBytes = 8 * 1024 * 1024;
 
 static inline void commit_display_if_last(lv_display_t* lv_disp) {
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY)
   if (lv_display_flush_is_last(lv_disp)) {
     DeviceImpl::displayCommit();
   }
-#elif defined(DEVICE_ESP32_S3_RGB_480)
+#elif defined(DEVICE_HIDDEN_UI_FRAME)
   if (lv_display_flush_is_last(lv_disp)) {
     DeviceImpl::displayWaitDisplay();
   }
@@ -842,6 +860,7 @@ void IRAM_ATTR DisplayManager::touch_cb(lv_indev_t* indev_drv, lv_indev_data_t *
     int16_t mapped_y = tp.y;
 #if !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
     !defined(DEVICE_GUITION_JC4880P443_PORTRAIT) && \
@@ -897,6 +916,7 @@ bool DisplayManager::init() {
   BoardHAL::displayFillScreen(0x0000);  // black
 #if !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_GUITION_JC1060P470C_FAMILY) && \
     !defined(DEVICE_ESP32_S3_RGB_480)
@@ -984,6 +1004,7 @@ bool DisplayManager::init() {
   lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(indev, touch_cb);
   lv_indev_set_display(indev, disp);
+  area_join::attach(disp);
 #if defined(HOMETILES_POPUP_TIMING)
   popup_timing::attach(disp, indev);
 #endif
@@ -992,6 +1013,7 @@ bool DisplayManager::init() {
                         nullptr);
 #endif
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_GUITION_JC1060P470C_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)

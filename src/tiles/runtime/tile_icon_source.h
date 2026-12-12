@@ -4,6 +4,7 @@
 #include <lvgl.h>
 
 #include "src/tiles/config/tile_icon_colors.h"
+#include "src/ui/shared/tone_color.h"
 
 struct Tile;
 
@@ -80,6 +81,11 @@ bool card_cover_color(lv_obj_t* card, uint32_t& rgb);
 // card press recolors the resting surfaces for the pressed card.
 void refresh_controls(lv_obj_t* card);
 
+// The fill those controls take on `card` at rest or pressed: control_color
+// for a resting surface, raised_color for a button on it. A control drawn by
+// its own DRAW callback (the Timer tile's bar) reads it there.
+tone_color::Fill control_fill(lv_obj_t* card, bool pressed);
+
 // The background a popup inherits from its tile: the rules' tint when the
 // card (`obj` or up to three of its parents) is tinted, else `fallback`.
 // Every opener calls it, so it also remembers the opening tile: while that
@@ -87,11 +93,18 @@ void refresh_controls(lv_obj_t* card);
 // disc takes the tile's circle options (popup_shell_use_tile_disc).
 uint32_t popup_background(lv_obj_t* obj, uint32_t fallback);
 
-// Openers of popups that keep the global tile color call this with their tile
-// card, so no earlier opener makes them follow a tile. Climate, Light and
-// Cover keep it by design (following a light color while it is dragged
-// restyled the popup on every step). Their header disc still takes the
-// tile's circle options.
+// The Light popup's own choice at a release (its icon color): the opening
+// tile's icon shows it at once, so a tile that fills from its icon and its
+// popup take the color without waiting for Home Assistant. The states the
+// tile gets in the next seconds (the steps of the drag) reach the popup once,
+// afterwards.
+void preview_popup_tile_icon(uint32_t rgb);
+
+// An opener of a popup that keeps the global tile color calls this with its
+// tile card, so no earlier opener makes it follow a tile; its header disc
+// still takes the tile's circle options. No tile type uses it since b736:
+// Climate, Light and Cover inherit their tile's color again, and a color that
+// changes under a finger waits for the release.
 void forget_popup_source(lv_obj_t* obj);
 
 // A popup no tile opened (Settings): forgets the last opener, so a color

@@ -134,6 +134,10 @@
     if (Number(tile.type) === 15 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'media_layout')) {
       tile.sensor_display_mode = String(snapshot.media_layout) === '1' ? 1 : 0;
     }
+    // The Media tile's extra controls in key_code (types/media/admin.js).
+    if (Number(tile.type) === 15 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'media_volume')) {
+      tile.key_code = mediaTileOptionBits(snapshot);
+    }
     // The Camera tile's picture options in their stored fields (types/camera/admin.js).
     if (Number(tile.type) === 18 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'camera_display')) {
       tile.sensor_display_mode = String(snapshot.camera_display) === '1' ? 1 : 0;
@@ -163,6 +167,11 @@
         const value = Number(snapshot.calendar_week_start);
         tile.sensor_decimals = [0, 1, 6].includes(value) ? value : 255;
       }
+    }
+    // The Timer's preset length in seconds (types/timer/admin.js, timer_preset.h).
+    if (Number(tile.type) === 30 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'timer_length')) {
+      const seconds = Number(snapshot.timer_length);
+      tile.sensor_gauge_min = Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.floor(seconds), 24 * 3600) : 0;
     }
     if (snapshot && (Object.prototype.hasOwnProperty.call(snapshot, 'clock_show_time') || Object.prototype.hasOwnProperty.call(snapshot, 'clock_show_date'))) {
       let flags = 0;

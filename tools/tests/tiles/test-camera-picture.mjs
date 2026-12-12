@@ -1,8 +1,9 @@
 // A Camera tile can show the Bridge's picture of its camera or image entity
-// instead of the icon (#50, types/camera/picture.h): the head like the Sensor
-// tile, the title on a pill mirrored to the circle, one shared pill when they
-// would come closer than a grid gap, both at the tile's transparency, no
-// shadow and no gradient. This runs the pure head rule and the corner rounding
+// instead of the icon (#50, types/camera/picture.h): the circle in the corner
+// like every tile's, behind it one pill in the card's color from the
+// circle's middle to the title's end, the title where every tile's title
+// stands (user 2026-12-11, mockup camera-head "A"), both at the tile's
+// transparency, no shadow and no gradient. This runs the pure head rule and the corner rounding
 // on the host, the Web Admin's copy of the rule and its fields in a VM, and
 // checks how the panel subscribes, decodes, stores and declares the pictures.
 import assert from 'node:assert/strict';
@@ -11,15 +12,14 @@ import vm from 'node:vm';
 import {extractDeliveredFunction, readRepoFile} from '../../lib/admin-source.mjs';
 import {compileAndRun} from '../../lib/cpp-host.mjs';
 
-// card width, inset, circle box, corner shrink, title pad, grid gap, title width
+// card width, inset, circle box, corner shrink, title pad, title width
 const CASES = [
-  [194, 4, 64, 2, 12, 16, 76],    // V2 1x1 "Einfahrt": 22 px stay free, split
-  [194, 4, 64, 2, 12, 16, 100],   // V2 1x1 "Gast-WLAN": shared
-  [194, 4, 64, 2, 12, 16, 400],   // a title longer than the tile: shared, cut
-  [404, 4, 64, 2, 12, 16, 112],   // V2 2x1 "Saugroboter": split
-  [194, 4, 64, 2, 12, 16, 82],    // exactly one gap free: split
-  [194, 4, 64, 2, 12, 16, 83],    // one pixel less: shared
-  [111, 3, 45, 1, 8, 10, 40],     // S3 1x1: little room, shared
+  [194, 4, 64, 2, 16, 76],    // V2 1x1 "Einfahrt"
+  [194, 4, 64, 2, 16, 96],    // exactly up to the right inset: whole
+  [194, 4, 64, 2, 16, 97],    // one pixel more: cut
+  [194, 4, 64, 2, 16, 400],   // a title longer than the tile: cut
+  [404, 4, 64, 2, 16, 112],   // V2 2x1 "Saugroboter"
+  [111, 3, 45, 1, 11, 40],    // S3 1x1
 ];
 
 const harness = String.raw`
@@ -31,10 +31,10 @@ using namespace camera_picture_layout;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL %d %s\n", __LINE__, #x); return 1; } } while (0)
 
 int main() {
-  const int cases[][7] = {` + CASES.map(c => '{' + c.join(',') + '}').join(',') + String.raw`};
+  const int cases[][6] = {` + CASES.map(c => '{' + c.join(',') + '}').join(',') + String.raw`};
   for (const auto& c : cases) {
-    const Head h = head(c[0], c[1], c[2], c[3], c[4], c[5], c[6]);
-    std::printf("%s %d %d %d %d\n", h.shared ? "shared" : "split", h.pill_x, h.pill_w, h.text_x, h.text_w);
+    const Head h = head(c[0], c[1], c[2], c[3], c[4], c[5]);
+    std::printf("%s %d %d %d %d\n", h.cut ? "cut" : "whole", h.pill_x, h.pill_w, h.text_x, h.text_w);
   }
   CHECK(rgb565(0xFFFFFF) == 0xFFFF && rgb565(0x000000) == 0 && rgb565(0xFF0000) == 0xF800 && rgb565(0x00FF00) == 0x07E0);
   CHECK(blend565(0xFFFF, 0x0000, 16) == 0xFFFF && blend565(0xFFFF, 0x0000, 0) == 0x0000);
@@ -97,13 +97,13 @@ let hostLines = null;
 if (output !== null) {
   hostLines = output.trim().split('\n');
   assert.equal(hostLines.pop(), 'ok');
-  assert.deepEqual(hostLines.map(line => line.split(' ')[0]),
-    ['split', 'shared', 'shared', 'split', 'split', 'shared', 'shared']);
-  // Split: the pill mirrored into the right corner, as wide as the title.
-  assert.equal(hostLines[0], 'split 86 104 100 76');
-  // Shared: across the head, the title right of the circle box up to the pad.
-  assert.equal(hostLines[1], 'shared 4 186 68 108');
-  assert.equal(hostLines[2], 'shared 4 186 68 108');
+  // The pill from the circle box's left edge (its rounding under the circle,
+  // no notch where both meet) to the title's end plus its pad and the corner
+  // shrink; the title two insets after the circle box (tile_header.h
+  // corner_title: 4 + 64 + 8).
+  assert.deepEqual(hostLines, [
+    'whole 4 166 76 76', 'whole 4 186 76 96', 'cut 4 186 76 96', 'cut 4 186 76 96',
+    'whole 4 202 76 112', 'whole 3 103 54 40']);
 }
 
 // ---- Web Admin: the same rule, the fields and their stored values ----
@@ -197,7 +197,7 @@ assert.deepEqual([value('camera_entity'), value('camera_display'), value('camera
 if (hostLines) {
   for (const [index, args] of CASES.entries()) {
     const head = context.cameraPictureHead(...args);
-    assert.equal([head.shared ? 'shared' : 'split', head.pillX, head.pillW, head.textX, head.textW].join(' '),
+    assert.equal([head.cut ? 'cut' : 'whole', head.pillX, head.pillW, head.textX, head.textW].join(' '),
       hostLines[index], `the Web Admin head matches the panel for ${args}`);
   }
 }
@@ -252,7 +252,15 @@ assert.match(picture, /bridge_images::pictureSuffix\(suffix, sizeof\(suffix\), t
   'the picture in the tile\'s size, a camera at its interval');
 assert.match(picture, /show\(\*tile, \*picture\);\s*break;/, 'one decode per loop pass');
 assert.match(picture, /tile_icon_disc::mark_surface\(obj\);\s*lv_obj_set_style_bg_opa\(obj, static_cast<lv_opa_t>\(\(kTransparencyMax - transparency\) \* 255 \/ kTransparencyMax\), 0\);/,
-  'circle and pill take the controls\' color at the tile\'s transparency');
+  'the circle takes the controls\' color at the tile\'s transparency');
+assert.match(picture, /tile_icon_disc::mark_card_color\(obj\);\s*lv_obj_set_style_bg_color\(obj, lv_color_hex\(tile_icon_disc::card_state_color\(card, false\)\), 0\);\s*lv_obj_set_style_bg_opa\(obj, static_cast<lv_opa_t>\(\(kTransparencyMax - transparency\) \* 255 \/ kTransparencyMax\), 0\);/,
+  'the pill takes the card\'s color at the tile\'s transparency');
+// With "Fill" the fill, after every tint (user 2026-12-11: the pill stayed
+// dark with Fill on).
+assert.match(readRepoFile('src/tiles/runtime/tile_icon_disc.h'),
+  /if \(is_card_color\(child\) && !lv_color_eq\(lv_obj_get_style_bg_color\(child, LV_PART_MAIN\), color\)\) \{\s*lv_obj_set_style_bg_color\(child, color, 0\);/);
+assert.match(picture, /tile\.pill = tile\.title \? make_pill\(card, tile\.transparency\) : nullptr;[\s\S]*tile\.circle = make_surface\(card, tile\.transparency\);/,
+  'the circle over the pill, always shown');
 assert.match(picture, /tile_icon_disc::shrink_corner_disc\(obj\);/);
 // The corners follow the color behind the card (a theme change) at once.
 assert.match(picture, /\/\/ Every pass: a design change turns the corners with the next frame\.\s*for \(PictureTile\* tile : g_tiles\) follow_corners\(\*tile\);/);
@@ -346,9 +354,12 @@ assert.match(readRepoFile('src/web/admin/tiles/snapshots.js'),
 assert.match(readRepoFile('src/web/admin/tiles/import-export.js'),
   /fd\.append\('camera_transparency', String\(picture\.transparency\)\);/, 'an import keeps the options');
 assert.match(readRepoFile('src/web/server/render/web_admin_styles.cpp'),
-  /emit_scaled\("camera-title-pad", tile_layout::scale_480\(12\)\);/);
+  /emit_scaled\("camera-title-pad", tile_layout::scale_480\(16\)\);  \/\/ camera_picture::kTitlePad/);
+assert.match(readRepoFile('src/types/camera/picture.h'), /constexpr int kTitlePad = 16;/);
 const css = readRepoFile('src/web/assets/admin.css');
-assert.match(css, /\.tile\.camera-picture > \.tile-title::before \{[^}]*background:var\(--control-fill[^}]*opacity:var\(--camera-head-opa, 1\);/);
+assert.match(css, /\.tile\.camera-picture > \.tile-title::before \{[^}]*background:var\(--tile-cut, var\(--camera-head-card, var\(--tile-card, #1a1a1a\)\)\); opacity:var\(--camera-head-opa, 1\);/);
+assert.match(readRepoFile('src/types/camera/admin.js'),
+  /tileElem\.style\.setProperty\('--camera-head-card', cameraHeadBackground\(cameraHeadSurface\(options, halfHeight\)\)\);/);
 assert.match(css, /\.tile\.camera\.camera-picture \{\s*display:block;\s*background-image:linear-gradient\(var\(--camera-picture-standin, #5c6066\), var\(--camera-picture-standin, #5c6066\)\) !important;/,
   'the stand-in is a background layer, no extra layer below the head');
 assert.doesNotMatch(css, /\.tile\.camera\.camera-picture::before/);
@@ -356,8 +367,7 @@ const live = readRepoFile('src/web/admin/tiles/live-preview.js');
 assert.match(live, /const cameraHead = meta\.preview === 'camera' \? cameraHeadSurface\(cameraPictureOptions\(tab\), halfHeight\) : '';\s*if \(cameraHead\) tileElem\.style\.background = cameraHeadBackground\(cameraHead\);/);
 assert.match(readRepoFile('src/web/admin/tiles/grid-preview.js'),
   /el\.style\.background = cameraHead \? cameraHeadBackground\(cameraHead\) : bg;/);
-// Computed in a browser in test-camera-head-css.mjs (the selector must win
-// over the :is() size rule of icons above a title).
-assert.match(css, /\.tile\.camera\.camera-picture\.camera-head-shared:not\(\.empty\):not\(\.sensor-compact\) > \.tile-icon::after \{ opacity:0; \}/);
+// Computed in a browser in test-camera-head-css.mjs.
+assert.doesNotMatch(css, /camera-head-shared/, 'the circle always shows');
 
-console.log('Camera tile picture: Sensor head with a title pill (shared when close), transparency, tile-size pictures');
+console.log('Camera tile picture: circle with a card-colored pill behind it, transparency, tile-size pictures');

@@ -82,7 +82,7 @@ for (const [name, m, frame] of [['V2', layouts.V2, 424], ['S3', layouts.S3, 252]
     assert.ok(top >= m.top && top + frame <= (row ? m.row - m.edge : m.card - m.edge), `${name}: within its area`);
   }
 }
-assert.match(popup, /const bool row = ctx->frame_count >= 2 \|\| ctx->entries\.size\(\) >= 2 \|\| is_radar\(ctx\);/);
+assert.match(popup, /const bool row = ctx->frame_count >= 2 \|\| ctx->entries\.size\(\) >= 2 \|\| is_radar\(ctx\) \|\| !current_action\(ctx\)\.empty\(\);/);
 
 // The stream takes the frame's own size within the box.
 assert.match(mqtt, /\\"box\\":\[%u,%u\]/);
@@ -112,7 +112,25 @@ assert.match(popup, /lv_obj_set_pos\(ctx->time_shown, kBarLeft, time_top\)/);
 assert.match(popup, /lv_obj_set_pos\(ctx->play_button, ml::kEdge, kButtonTop\)/);
 assert.match(popup, /lv_obj_set_pos\(ctx->menu_button, popup_layout::kCardWidth - ml::kEdge - ml::kButton, kButtonTop\)/);
 assert.match(popup, /control_button\(ctx->root, "dots-horizontal", &ctx->menu_label\)/);
-assert.match(popup, /const int bar_right = popup_layout::kCardWidth - ml::kEdge - \(many \? ml::kButton \+ kBarGap : 0\);/);
+assert.match(popup, /const int bar_right = popup_layout::kCardWidth - ml::kEdge - \(many \? ml::kButton \+ kBarGap : 0\) -\s*\(action\.empty\(\) \? 0 : action_w \+ kBarGap\);/);
+// The entry's button (#178, user 2026-12-11): between the time bar and the
+// menu button, a circle only while pressed, runs its target like a Button
+// tile.
+assert.match(popup, /lv_obj_set_pos\(ctx->action_button,\s*popup_layout::kCardWidth - ml::kEdge - \(many \? ml::kButton \+ kBarGap : 0\) - action_w, kButtonTop\);/);
+// With its own title a pill with the icon and the title, growing with the
+// title up to half the card; without one a round icon (user 2026-12-11).
+assert.match(popup, /const bool pill = !entry\.action_title\.empty\(\);[\s\S]*?action_w = ml::kButton;\s*if \(pill\) \{/);
+assert.match(popup, /const int text_w = std::min<int>\(size\.x \+ 1, popup_layout::kCardWidth \/ 2 - 2 \* pad - icon_w - gap\);/);
+assert.match(popup, /action_w = pad \+ icon_w \+ gap \+ text_w \+ pad;/);
+assert.match(popup, /lv_label_set_long_mode\(ctx->action_text, LV_LABEL_LONG_DOT\);/);
+// The pill rests in the control fill and presses one step above like Play;
+// the round icon shows its circle only while pressed, like the menu button.
+const styleAction = popup.slice(popup.indexOf('static void style_action_button('), popup.indexOf('static void show_bar('));
+assert.match(styleAction, /lv_obj_set_style_bg_opa\(ctx->action_button, pill \? ctx->control_opa : LV_OPA_TRANSP, 0\);/);
+assert.match(styleAction, /lv_obj_set_style_bg_color\(ctx->action_button, pill \? ctx->raised_color : ctx->control_color,\s*LV_PART_MAIN \| LV_STATE_PRESSED\);/);
+assert.match(popup, /const String icon = entry\.action_icon\.empty\(\) \? action_icon\(action\) : normalizeMdiIconName\(entry\.action_icon\.c_str\(\)\);/, 'its own icon');
+assert.match(popup, /static void action_event_cb\(lv_event_t\* event\) \{[\s\S]*?mqttPublishScene\(action\.c_str\(\)\);/);
+assert.match(popup, /lv_obj_move_to_index\(ctx->action_button, lv_obj_get_index\(ctx->menu_shield\)\);/, 'under the open menu');
 assert.match(popup, /const lv_color_t fill = lv_color_hex\(tinted \? icon_color : ui_theme::icon\(\)\)/);
 assert.match(popup, /popup_shell_control_fill\(ctx->surface_color, icon_color, control, control_opa, &tinted\)/);
 // Play in the circle's color with the icon role.

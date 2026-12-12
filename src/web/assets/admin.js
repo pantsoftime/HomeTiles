@@ -696,7 +696,8 @@ async function saveGestureEdge(select) {
   }
 
   // Work a page needs only while it is on screen: the file list reads the
-  // microSD card, the I/O editor its assignments.
+  // microSD card, the I/O editor its assignments, Notifications its settings
+  // and the panel's messages.
   function runSettingsPageWork() {
     if (!settingsTabActive()) return;
     updateSettingsScrollbarWidth();
@@ -704,6 +705,7 @@ async function saveGestureEdge(select) {
       window.setTimeout(loadFileManager, 0);
     }
     if (activeSettingsPage === 'io') window.setTimeout(initHardwareIo, 0);
+    if (activeSettingsPage === 'notifications') window.setTimeout(initNotifications, 0);
   }
 
   function showSettingsPage(page) {
@@ -1769,6 +1771,693 @@ async function saveGestureEdge(select) {
     const note = document.getElementById('local_camera_status');
     if (note && note.dataset.state === 'probing') refreshLocalCameraStatus();
   });
+  // Settings page "Notifications": where the panel's messages come from, its
+  // own rules, their sound and how they ask for attention. The server renders
+  // every field and label; this code fills in /api/notifications, saves each
+  // change at once and draws the two lists (rules, current messages).
+  const NOTIFY_MAX_RULES = 8;
+  const NOTIFY_POLL_MS = 5000;
+  let notifyState = null;
+  let notifyBound = false;
+  let notifyLoading = false;
+  // -1: no rule is being edited; the rule count: a new one.
+  let notifyEditing = -1;
+  let notifyTextAuto = false;
+  let notifySaveTimer = null;
+  let notifySaveSequence = 0;
+  let notifyPollTimer = null;
+
+  function notifyEl(id) {
+    return document.getElementById(id);
+  }
+
+  function notifyPageOpen() {
+    return settingsTabActive() && activeSettingsPage === 'notifications';
+  }
+
+  // "HH:MM" <-> minutes of the day; -1: no time.
+  function notifyMinutesToTime(minutes) {
+    if (!Number.isInteger(minutes) || minutes < 0 || minutes >= 1440) return '';
+    return String(Math.floor(minutes / 60)).padStart(2, '0') + ':' + String(minutes % 60).padStart(2, '0');
+  }
+
+  function notifyTimeToMinutes(text) {
+    const match = /^(\d{1,2}):(\d{2})$/.exec(String(text || '').trim());
+    if (!match) return -1;
+    const minutes = Number(match[1]) * 60 + Number(match[2]);
+    return minutes >= 0 && minutes < 1440 ? minutes : -1;
+  }
+
+  // An MDI name as the panel accepts it; '' when it is none.
+  function notifyIconName(value) {
+    const name = String(value || '').trim().toLowerCase().replace(/^mdi[:-]/, '');
+    return /^[a-z0-9-]{1,48}$/.test(name) ? name : '';
+  }
+
+  function notifyAgeText(seconds) {
+    const age = Math.max(0, Number(seconds) || 0);
+    if (age < 60) return t('notifyAgeNow');
+    if (age < 3600) return t('notifyAgeMinutes').replace('%d', String(Math.floor(age / 60)));
+    if (age < 86400) return t('notifyAgeHours').replace('%d', String(Math.floor(age / 3600)));
+    return t('notifyAgeDays').replace('%d', String(Math.floor(age / 86400)));
+  }
+
+  function notifyDelayText(seconds) {
+    const select = notifyEl('notifyRuleDelay');
+    const option = select ? Array.from(select.options).find(item => Number(item.value) === Number(seconds)) : null;
+    return option ? option.textContent : '';
+  }
+
+  function notifyWhenText(when) {
+    const select = notifyEl('notifyRuleWhen');
+    const option = select ? Array.from(select.options).find(item => item.value === when) : null;
+    return option ? option.textContent : String(when || '');
+  }
+
+  // One row like the status card's: disc, two lines, one round button.
+  function notifyRow(icon, color, title, sub, buttonIcon, buttonLabel, onButton) {
+    const row = document.createElement('div');
+    row.className = 'msg-row';
+    const disc = document.createElement('span');
+    disc.className = 'msg-disc';
+    if (/^[0-9a-fA-F]{6}$/.test(String(color || ''))) {
+      disc.style.color = '#' + color;
+      disc.style.background = 'color-mix(in srgb, #' + color + ' 30%, #1a1a1a)';
+    }
+    const glyph = document.createElement('i');
+    glyph.className = 'mdi mdi-' + (notifyIconName(icon) || 'bell');
+    disc.appendChild(glyph);
+    const text = document.createElement('span');
+    text.className = 'msg-text';
+    const first = document.createElement('b');
+    first.textContent = title;
+    const second = document.createElement('span');
+    second.textContent = sub;
+    text.appendChild(first);
+    text.appendChild(second);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'msg-x';
+    button.title = buttonLabel;
+    button.setAttribute('aria-label', buttonLabel);
+    const buttonGlyph = document.createElement('i');
+    buttonGlyph.className = 'mdi mdi-' + buttonIcon;
+    button.appendChild(buttonGlyph);
+    button.addEventListener('click', onButton);
+    row.appendChild(disc);
+    row.appendChild(text);
+    row.appendChild(button);
+    return row;
+  }
+
+  function notifyEmptyRow(list) {
+    const empty = document.createElement('div');
+    empty.className = 'msg-empty';
+    empty.textContent = t('notifyNone');
+    list.appendChild(empty);
+  }
+
+  // A rule's head: the message as the panel shows it, the condition beside.
+  function paintNotifyHead(card, rule) {
+    const color = /^[0-9a-fA-F]{6}$/.test(String(rule.color || '')) ? rule.color : '';
+    const fill = !!(rule.fill && color);
+    const pill = card.querySelector('.msg-pill');
+    const disc = pill.querySelector('.msg-disc');
+    disc.firstElementChild.className = 'mdi mdi-' + (notifyIconName(rule.icon) || notifyEntityIcon(rule.entity) || 'bell');
+    disc.style.color = color ? '#' + color : '';
+    disc.style.background = color ? 'color-mix(in srgb, #' + color + (fill ? ' 42%' : ' 30%') + ', #1a1a1a)' : '';
+    pill.style.background = fill ? 'color-mix(in srgb, #' + color + ' 24%, #1a1a1a)' : '';
+    pill.style.borderColor = fill ? 'transparent' : '';
+    // What the rule does, each on its own: its message, a sound, a view.
+    const message = rule.message !== false;
+    const opens = rule.open ? t('notifyRuleOpens').replace('%s', notifyTargetLabel(rule.open)) : '';
+    pill.classList.toggle('none', !message);
+    if (!message) {
+      disc.firstElementChild.className = 'mdi mdi-' + (rule.open ? 'monitor' : 'volume-high');
+      disc.style.color = '';
+      disc.style.background = '';
+      pill.style.background = '';
+      pill.style.borderColor = '';
+    }
+    pill.querySelector('b').textContent = message ? (rule.text || '\u00a0')
+      : (opens ? opens.charAt(0).toUpperCase() + opens.slice(1) : t('notifySoundTitle'));
+    pill.querySelector('.msg-text span').textContent = message ? notifyAgeText(0) : t('notifyRuleNoMessage');
+    const parts = rule.entity ? [rule.entity + ' ' + notifyWhenText(rule.when) + ' ' + rule.value] : [];
+    if (rule.for > 0) parts.push(notifyDelayText(rule.for));
+    const does = [message ? t('notifyRuleMessage') : '', rule.sound ? t('notifySoundTitle') : '', opens];
+    card.querySelector('.rule-when').textContent = parts.filter(Boolean).join(' \u00b7 ') + '\n' +
+      does.filter(Boolean).join(' \u00b7 ');
+  }
+
+  // The views a rule can open, as the panel names them.
+  function notifyTargets() {
+    return Array.isArray(notifyState?.targets?.list) ? notifyState.targets.list : [];
+  }
+
+  function notifyTargetLabel(id) {
+    return notifyTargets().find(target => target.id === id)?.label || id;
+  }
+
+  // The view list as the panel has it now; a stored view the panel does not
+  // list (still collecting, or its tile is gone) stays what it is.
+  function fillNotifyTargets(selected) {
+    const select = notifyEl('notifyRuleOpen');
+    if (!select) return;
+    select.textContent = '';
+    const targets = notifyTargets();
+    const add = (id, label) => {
+      const option = document.createElement('option');
+      option.value = id;
+      option.textContent = label;
+      select.appendChild(option);
+    };
+    targets.forEach(target => add(target.id, target.label));
+    if (selected && !targets.some(target => target.id === selected)) add(selected, selected);
+    if (selected) select.value = selected;
+  }
+
+  // A block that is off lies flat; the sound block only on a panel that has
+  // a speaker.
+  function updateNotifyBlocks() {
+    [['notifyRuleMessage'], ['notifyRuleSound'], ['notifyRuleOpenOn']].forEach(([id]) => {
+      const box = notifyEl(id);
+      if (box) box.closest('.rule-block').classList.toggle('off', !box.checked);
+    });
+    const sound = notifyEl('notifyRuleSoundBlock');
+    if (sound) sound.hidden = !notifyState?.speaker;
+    notifyEl('notifyRuleBlocks')?.classList.remove('is-invalid');
+  }
+
+  function notifyRuleCard(index) {
+    const card = document.createElement('div');
+    card.className = 'rule-card';
+    card.dataset.index = String(index);
+    const head = document.createElement('div');
+    head.className = 'rule-head';
+    const pill = document.createElement('div');
+    pill.className = 'msg-pill';
+    const disc = document.createElement('span');
+    disc.className = 'msg-disc';
+    disc.appendChild(document.createElement('i'));
+    const text = document.createElement('span');
+    text.className = 'msg-text';
+    text.appendChild(document.createElement('b'));
+    const age = document.createElement('span');
+    age.textContent = notifyAgeText(0);
+    text.appendChild(age);
+    pill.appendChild(disc);
+    pill.appendChild(text);
+    const when = document.createElement('div');
+    when.className = 'rule-when';
+    const fold = document.createElement('button');
+    fold.type = 'button';
+    fold.className = 'msg-x';
+    fold.title = t('notifyRuleEdit');
+    fold.setAttribute('aria-label', t('notifyRuleEdit'));
+    const glyph = document.createElement('i');
+    glyph.className = 'mdi mdi-chevron-down';
+    fold.appendChild(glyph);
+    head.appendChild(pill);
+    head.appendChild(when);
+    head.appendChild(fold);
+    // The head folds its own card in again, and unfolds another.
+    head.addEventListener('click', () => {
+      if (notifyEditing === index) closeNotifyRule();
+      else openNotifyRule(index);
+    });
+    const body = document.createElement('div');
+    body.className = 'rule-body';
+    card.appendChild(head);
+    card.appendChild(body);
+    return card;
+  }
+
+  // The list: one card per rule, the edited one unfolded with the editor in
+  // it. The unfolded card is kept as it is, so a field keeps its cursor.
+  function renderNotifyRules() {
+    const list = notifyEl('notifyRules');
+    const editor = notifyEl('notifyRuleEdit');
+    if (!list || !editor || !notifyState) return;
+    const rules = notifyState.settings.rules;
+    const kept = editor.parentElement?.closest('.rule-card') || null;
+    const keep = kept && notifyEditing >= 0 && Number(kept.dataset.index) === notifyEditing ? kept : null;
+    if (!keep) {
+      editor.hidden = true;
+      list.after(editor);
+    }
+    [...list.children].forEach(child => {
+      if (child !== keep) child.remove();
+    });
+    const count = rules.length + (notifyEditing === rules.length ? 1 : 0);
+    for (let index = 0; index < count; index++) {
+      const open = index === notifyEditing;
+      if (open && keep) continue;
+      const card = notifyRuleCard(index);
+      // In the page first: the editor's fields are found by their ids.
+      list.insertBefore(card, keep && index < notifyEditing ? keep : null);
+      if (open) {
+        card.classList.add('open');
+        card.querySelector('.rule-body').appendChild(editor);
+        editor.hidden = false;
+        paintNotifyHead(card, notifyRuleDraft());
+      } else {
+        paintNotifyHead(card, rules[index]);
+      }
+    }
+    if (keep) paintNotifyHead(keep, notifyRuleDraft());
+    list.hidden = count === 0;
+    const add = notifyEl('notifyRuleAdd');
+    if (add) add.disabled = rules.length >= NOTIFY_MAX_RULES || notifyEditing >= 0;
+  }
+
+  // The edited rule's head follows every change at once (user 2026-12-09:
+  // the preview only came after Save).
+  function paintNotifyOpenHead() {
+    const card = notifyEl('notifyRuleEdit')?.parentElement?.closest('.rule-card');
+    if (card && notifyEditing >= 0) paintNotifyHead(card, notifyRuleDraft());
+  }
+
+  function applyNotifyState(state) {
+    if (!state || typeof state !== 'object' || !state.settings) return;
+    if (!Array.isArray(state.settings.rules)) state.settings.rules = [];
+    notifyState = state;
+    const settings = state.settings;
+    document.querySelectorAll('[data-notify]').forEach(field => {
+      const key = field.dataset.notify;
+      if (!key || !(key in settings)) return;
+      if (field.type === 'checkbox') field.checked = !!settings[key];
+      else if (field.type === 'time') field.value = notifyMinutesToTime(settings[key]);
+      else field.value = String(settings[key]);
+    });
+    // A stored interval the list does not offer stays what it is.
+    const every = notifyEl('notifyShakeEvery');
+    if (every && every.value !== String(settings.shake_s)) {
+      const option = document.createElement('option');
+      option.value = String(settings.shake_s);
+      option.textContent = t('notifySeconds').replace('%d', String(settings.shake_s));
+      every.appendChild(option);
+      every.value = option.value;
+    }
+    updateNotifyDependents();
+    renderNotifyRules();
+  }
+
+  // What a switched-off option greys out, and the volume's number.
+  function updateNotifyDependents() {
+    const sound = notifyEl('notifySound');
+    ['notifyChime', 'notifyListen', 'notifyVolume', 'notifyQuietFrom', 'notifyQuietTo'].forEach(id => {
+      const field = notifyEl(id);
+      if (field && sound) field.disabled = !sound.checked;
+    });
+    const shake = notifyEl('notifyShake');
+    const every = notifyEl('notifyShakeEvery');
+    if (shake && every) every.disabled = !shake.checked;
+    const volume = notifyEl('notifyVolume');
+    const shown = notifyEl('notifyVolumeValue');
+    if (volume && shown) shown.textContent = volume.value + ' %';
+    const rules = notifyEl('notifyRulesOn');
+    const section = notifyEl('notifyRulesSection');
+    if (rules && section) section.classList.toggle('is-off', !rules.checked);
+  }
+
+  // The page's fields into the settings object; the rules are edited apart.
+  function readNotifyFields() {
+    if (!notifyState) return;
+    const settings = notifyState.settings;
+    document.querySelectorAll('[data-notify]').forEach(field => {
+      const key = field.dataset.notify;
+      if (!key) return;
+      if (field.type === 'checkbox') settings[key] = field.checked;
+      else if (field.type === 'time') settings[key] = notifyTimeToMinutes(field.value);
+      else settings[key] = Number(field.value);
+    });
+  }
+
+  async function loadNotifications() {
+    if (notifyLoading) return;
+    notifyLoading = true;
+    try {
+      const response = await fetch('/api/notifications', {cache: 'no-store'});
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const state = await response.json();
+      // A change being typed or saved is newer than this answer.
+      if (notifySaveTimer || notifyEditing >= 0) {
+        if (notifyState) {
+          notifyState.messages = state.messages;
+          // The views may still have been collected when the rule opened.
+          const had = notifyTargets().length;
+          notifyState.targets = state.targets;
+          if (notifyEditing >= 0 && had !== notifyTargets().length) {
+            fillNotifyTargets(notifyEl('notifyRuleOpen').value);
+            paintNotifyOpenHead();
+          }
+        }
+      } else {
+        applyNotifyState(state);
+      }
+    } catch (error) {
+      console.error('Notifications: load failed', error);
+    } finally {
+      notifyLoading = false;
+    }
+  }
+
+  async function saveNotificationsNow() {
+    clearTimeout(notifySaveTimer);
+    notifySaveTimer = null;
+    if (!notifyState) return false;
+    const sequence = ++notifySaveSequence;
+    try {
+      const response = await fetch('/api/notifications', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(notifyState.settings)
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+      if (sequence === notifySaveSequence && notifyEditing < 0) applyNotifyState(state);
+      return true;
+    } catch (error) {
+      console.error('Notifications: save failed', error);
+      showNotification(t('networkErrorSave'), false);
+      if (sequence === notifySaveSequence) loadNotifications();
+      return false;
+    }
+  }
+
+  // Sliders and time fields fire often: one request after the last change.
+  function saveNotificationsSoon() {
+    readNotifyFields();
+    updateNotifyDependents();
+    clearTimeout(notifySaveTimer);
+    notifySaveTimer = setTimeout(saveNotificationsNow, 400);
+  }
+
+  async function notifyAction(body) {
+    try {
+      const response = await fetch('/api/notifications/action', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+        body
+      });
+      const state = await response.json().catch(() => ({}));
+      if (!response.ok || !state.success) throw new Error('HTTP ' + response.status);
+      if (notifyState) notifyState.messages = state.messages;
+    } catch (error) {
+      console.error('Notifications: action failed', error);
+      showNotification(t('saveFailed'), false);
+    }
+  }
+
+  // The entity's own icon as the picker knows it; '' without one. An entity
+  // of no tile is asked for at the Bridge once, then list and button follow.
+  function notifyEntityIcon(entity) {
+    const input = notifyEl('notifyRuleEntity');
+    if (!entity || !input) return '';
+    entityPickerLearn(input.dataset.entityPicker, entity, () => {
+      renderNotifyRules();
+      updateNotifyIconButton();
+    });
+    return notifyIconName(entityPickerEntryFor(input, entity)?.icon);
+  }
+
+  // '' (automatic) or "RRGGBB".
+  function notifyRuleColor() {
+    return notifyEl('notifyRuleSwatch')?.classList.contains('own')
+      ? notifyEl('notifyRuleColor').value.replace('#', '').toUpperCase() : '';
+  }
+
+  // The square shows the own color's dot, the palette while automatic; only
+  // a color can fill the message.
+  function setNotifyRuleColor(color) {
+    const own = /^[0-9a-fA-F]{6}$/.test(String(color || ''));
+    if (own) notifyEl('notifyRuleColor').value = '#' + color.toLowerCase();
+    notifyEl('notifyRuleSwatch').classList.toggle('own', own);
+    notifyEl('notifyRuleSwatch').querySelector('.rule-swatch-dot').style.background = own ? '#' + color : '';
+    const fill = notifyEl('notifyRuleFill');
+    fill.disabled = !own;
+    if (!own) fill.checked = false;
+    updateNotifyIconButton();
+  }
+
+  // The icon button shows what the message will: the rule's icon or the
+  // entity's own (the bell without one), in the rule's color.
+  function updateNotifyIconButton() {
+    const button = notifyEl('notifyRuleIcon_button');
+    const input = notifyEl('notifyRuleIcon');
+    if (!button || !input) return;
+    const auto = notifyEntityIcon(notifyEl('notifyRuleEntity').value) || 'bell';
+    button.dataset.iconAuto = auto;
+    button.firstElementChild.className = 'mdi mdi-' + (notifyIconName(input.value) || auto);
+    const color = notifyRuleColor();
+    button.style.color = color ? '#' + color : '';
+    paintNotifyOpenHead();
+  }
+
+  function openNotifyRule(index) {
+    if (!notifyState) return;
+    const rules = notifyState.settings.rules;
+    const rule = rules[index] || {entity: '', when: 'is', value: '', for: 0, text: '', icon: '', color: '', sound: true,
+      fill: false, message: true, chime: -1, open: '', close: 60};
+    notifyEditing = index;
+    notifyEl('notifyRuleEntity').value = rule.entity;
+    notifyEl('notifyRuleWhen').value = rule.when;
+    notifyEl('notifyRuleValue').value = rule.value;
+    notifyEl('notifyRuleText').value = rule.text;
+    notifyEl('notifyRuleIcon').value = rule.icon;
+    const delay = notifyEl('notifyRuleDelay');
+    delay.value = String(rule.for);
+    if (delay.value !== String(rule.for)) delay.value = '0';
+    notifyEl('notifyRuleSound').checked = !!rule.sound;
+    notifyEl('notifyRuleMessage').checked = rule.message !== false;
+    const chime = notifyEl('notifyRuleChime');
+    chime.value = String(rule.chime ?? -1);
+    if (chime.value !== String(rule.chime ?? -1)) chime.value = '-1';
+    notifyEl('notifyRuleOpenOn').checked = !!rule.open;
+    fillNotifyTargets(rule.open || '');
+    const close = notifyEl('notifyRuleClose');
+    const closes = String(rule.close ?? 0);
+    close.value = closes;
+    if (close.value !== closes) {
+      // A stored time the list does not offer stays what it is.
+      const option = document.createElement('option');
+      option.value = closes;
+      option.textContent = t('notifySeconds').replace('%d', closes);
+      close.appendChild(option);
+      close.value = option.value;
+    }
+    updateNotifyBlocks();
+    notifyEl('notifyRuleDelete').hidden = index >= rules.length;
+    notifyEl('notifyRuleFill').checked = !!rule.fill;
+    ['notifyRuleEntity_picker', 'notifyRuleValue', 'notifyRuleText'].forEach(id => {
+      document.getElementById(id)?.classList.remove('is-invalid');
+    });
+    // A new rule starts automatic; a stored one is while its text is still
+    // the automatic one.
+    setNotifyTextAuto(!rule.text || rule.text === notifyAutoText());
+    setNotifyRuleColor(rule.color);
+    renderNotifyRules();
+    notifyEl('notifyRuleEdit').scrollIntoView({block: 'nearest', behavior: 'smooth'});
+  }
+
+  function closeNotifyRule() {
+    notifyEditing = -1;
+    renderNotifyRules();
+  }
+
+  // The automatic text: the entity's name with the condition, as the fields
+  // stand ("Garage is open"); '' without an entity.
+  function notifyAutoText() {
+    const input = notifyEl('notifyRuleEntity');
+    const entity = input.value.trim();
+    if (!entity) return '';
+    const name = entityPickerEntryFor(input, entity)?.name || entity;
+    const text = [name, notifyWhenText(notifyEl('notifyRuleWhen').value), notifyEl('notifyRuleValue').value.trim()]
+      .filter(Boolean).join(' ');
+    return text.slice(0, 120);
+  }
+
+  // Auto is lit while the text is the automatic one; lit, the text follows
+  // the entity and the condition.
+  function setNotifyTextAuto(on) {
+    notifyTextAuto = !!on;
+    const auto = notifyEl('notifyRuleTextAuto');
+    auto.classList.toggle('on', notifyTextAuto);
+    auto.setAttribute('aria-pressed', notifyTextAuto ? 'true' : 'false');
+    auto.disabled = !notifyEl('notifyRuleEntity').value.trim();
+  }
+
+  function followNotifyAutoText() {
+    if (notifyTextAuto) notifyEl('notifyRuleText').value = notifyAutoText();
+    setNotifyTextAuto(notifyTextAuto);
+    paintNotifyOpenHead();
+  }
+
+  // The fields as they stand, unchecked: the head's preview and the rule to save.
+  function notifyRuleDraft() {
+    return {
+      entity: notifyEl('notifyRuleEntity').value.trim(),
+      when: notifyEl('notifyRuleWhen').value,
+      value: notifyEl('notifyRuleValue').value.trim(),
+      for: Number(notifyEl('notifyRuleDelay').value) || 0,
+      text: notifyEl('notifyRuleText').value.trim(),
+      icon: notifyIconName(notifyEl('notifyRuleIcon').value),
+      color: notifyRuleColor(),
+      sound: notifyEl('notifyRuleSound').checked,
+      fill: !!notifyRuleColor() && notifyEl('notifyRuleFill').checked,
+      message: notifyEl('notifyRuleMessage').checked,
+      chime: Number(notifyEl('notifyRuleChime').value),
+      open: notifyEl('notifyRuleOpenOn').checked ? notifyEl('notifyRuleOpen').value : '',
+      close: Number(notifyEl('notifyRuleClose').value) || 0
+    };
+  }
+
+  // The editor's rule, or null with the first field that needs a value marked.
+  function readNotifyRule() {
+    const fields = {
+      entity: notifyEl('notifyRuleEntity'),
+      value: notifyEl('notifyRuleValue'),
+      text: notifyEl('notifyRuleText')
+    };
+    const rule = notifyRuleDraft();
+    const when = rule.when;
+    const numeric = when === 'above' || when === 'below';
+    // A rule without a message still has a text: the panel's rule needs one.
+    if (!rule.message && !rule.text) rule.text = notifyAutoText() || rule.entity;
+    const bad = {
+      entity: !/^[a-z0-9_]+\.[a-z0-9_]+$/.test(rule.entity),
+      value: !rule.value || (numeric && !/^[+-]?(\d+([.,]\d*)?|[.,]\d+)$/.test(rule.value)),
+      text: !rule.text
+    };
+    let first = null;
+    Object.keys(fields).forEach(key => {
+      const marked = key === 'entity' ? document.getElementById('notifyRuleEntity_picker') : fields[key];
+      if (marked) marked.classList.toggle('is-invalid', bad[key]);
+      if (bad[key] && !first) first = marked;
+    });
+    // An open view needs one chosen; a rule does at least one thing.
+    const view = notifyEl('notifyRuleOpen');
+    const no_view = notifyEl('notifyRuleOpenOn').checked && !rule.open;
+    view.classList.toggle('is-invalid', no_view);
+    if (no_view && !first) first = view;
+    const nothing = !rule.message && !rule.sound && !rule.open;
+    notifyEl('notifyRuleBlocks').classList.toggle('is-invalid', nothing);
+    if (nothing && !first) first = notifyEl('notifyRuleMessage');
+    if (first) {
+      first.focus();
+      return null;
+    }
+    return rule;
+  }
+
+  async function saveNotifyRule() {
+    const rule = readNotifyRule();
+    if (!rule || !notifyState) return;
+    const rules = notifyState.settings.rules;
+    const index = notifyEditing;
+    const previous = rules.slice();
+    if (index >= 0 && index < rules.length) rules[index] = rule;
+    else rules.push(rule);
+    notifyEditing = -1;
+    if (!await saveNotificationsNow()) notifyState.settings.rules = previous;
+    renderNotifyRules();
+  }
+
+  async function deleteNotifyRule() {
+    if (!notifyState || notifyEditing < 0) return;
+    const rules = notifyState.settings.rules;
+    const previous = rules.slice();
+    rules.splice(notifyEditing, 1);
+    notifyEditing = -1;
+    if (!await saveNotificationsNow()) notifyState.settings.rules = previous;
+    renderNotifyRules();
+  }
+
+  function bindNotifications() {
+    if (notifyBound || !notifyEl('notifySources')) return;
+    notifyBound = true;
+    document.querySelectorAll('[data-notify]').forEach(field => {
+      field.addEventListener(field.type === 'range' ? 'input' : 'change', saveNotificationsSoon);
+    });
+    setupEntityPickers(notifyEl('notifyRuleEdit'));
+    notifyEl('notifyRuleAdd').addEventListener('click', () => {
+      if (notifyState) openNotifyRule(notifyState.settings.rules.length);
+    });
+    notifyEl('notifyRuleSave').addEventListener('click', saveNotifyRule);
+    notifyEl('notifyRuleCancel').addEventListener('click', closeNotifyRule);
+    notifyEl('notifyRuleDelete').addEventListener('click', deleteNotifyRule);
+    notifyEl('notifyRuleTextAuto').addEventListener('click', () => {
+      setNotifyTextAuto(!notifyTextAuto);
+      followNotifyAutoText();
+    });
+    // Typed: automatic only while it still is the automatic text.
+    notifyEl('notifyRuleText').addEventListener('input', () => {
+      setNotifyTextAuto(notifyEl('notifyRuleText').value === notifyAutoText() && !!notifyAutoText());
+    });
+    ['notifyRuleEntity', 'notifyRuleWhen', 'notifyRuleValue'].forEach(id => {
+      notifyEl(id).addEventListener('input', followNotifyAutoText);
+      notifyEl(id).addEventListener('change', followNotifyAutoText);
+    });
+    // Every change of a field shows in the unfolded rule's head at once.
+    notifyEl('notifyRuleEdit').addEventListener('input', paintNotifyOpenHead);
+    notifyEl('notifyRuleEdit').addEventListener('change', paintNotifyOpenHead);
+    notifyEl('notifyRuleIcon').addEventListener('input', updateNotifyIconButton);
+    // The entity's icon may have come with its list since the button was
+    // drawn (user screenshot 2026-12-09: the field showed the speaker, the
+    // button and Automatic the bell): fresh before the icon list opens.
+    notifyEl('notifyRuleIcon_button').addEventListener('click', updateNotifyIconButton);
+    // Another entity: another automatic icon.
+    notifyEl('notifyRuleEntity').addEventListener('change', updateNotifyIconButton);
+    notifyEl('notifyRuleColor').addEventListener('input', event => {
+      setNotifyRuleColor(event.target.value.replace('#', ''));
+    });
+    notifyEl('notifyRuleColorReset').addEventListener('click', () => setNotifyRuleColor(''));
+    ['notifyRuleMessage', 'notifyRuleSound', 'notifyRuleOpenOn'].forEach(id => {
+      notifyEl(id).addEventListener('change', updateNotifyBlocks);
+    });
+    // The rule's own sound, or the one of all messages, at their volume.
+    notifyEl('notifyRuleListen').addEventListener('click', () => {
+      const own = Number(notifyEl('notifyRuleChime').value);
+      notifyAction('action=preview&chime=' + encodeURIComponent(own >= 0 ? own : notifyEl('notifyChime').value) +
+        '&volume=' + encodeURIComponent(notifyEl('notifyVolume').value));
+    });
+    // The rule on the panel as the fields stand, without saving: its
+    // message (text, the shown icon, color and fill), its sound, its view.
+    notifyEl('notifyRuleTest').addEventListener('click', () => {
+      const rule = notifyRuleDraft();
+      const icon = notifyIconName(rule.icon) || notifyEntityIcon(rule.entity) || '';
+      const text = rule.text || notifyAutoText();
+      if (rule.message && !text) return;
+      notifyAction('action=test&text=' + encodeURIComponent(text) + '&icon=' + encodeURIComponent(icon) +
+        '&color=' + encodeURIComponent(rule.color || '') + (rule.fill && rule.color ? '&fill=1' : '') +
+        '&message=' + (rule.message ? '1' : '0') + '&sound=' + (rule.sound ? '1' : '0') +
+        (rule.chime >= 0 ? '&chime=' + rule.chime : '') +
+        (rule.open ? '&open=' + encodeURIComponent(rule.open) + '&close=' + rule.close : ''));
+    });
+    const listen = notifyEl('notifyListen');
+    if (listen) {
+      listen.addEventListener('click', () => notifyAction('action=preview&chime=' +
+        encodeURIComponent(notifyEl('notifyChime').value) + '&volume=' +
+        encodeURIComponent(notifyEl('notifyVolume').value)));
+    }
+  }
+
+  // Called while the page is on screen (settings/pages.js): the message list
+  // follows the panel every few seconds, and stops when the page is left.
+  function initNotifications() {
+    bindNotifications();
+    if (!notifyBound) return;
+    loadNotifications();
+    if (notifyPollTimer) return;
+    notifyPollTimer = setInterval(() => {
+      if (!notifyPageOpen()) {
+        clearInterval(notifyPollTimer);
+        notifyPollTimer = null;
+        return;
+      }
+      if (!document.hidden) loadNotifications();
+    }, NOTIFY_POLL_MS);
+  }
 
   let fileManagerLoaded = false;
   const fileManagerState = { fs: 'sd', path: '/', selected: null, sdAvailable: null };
@@ -3092,10 +3781,16 @@ async function saveGestureEdge(select) {
     ['datetime', 'date', 'time', 'input_datetime'], ['scene'], ['script'], ['button', 'input_button'],
     ['automation'], ['humidifier'], ['siren'], ['remote'], ['calendar'], ['vacuum']
   ];
-  // Lists the Bridge searches (entity_search.py LIST_DOMAINS).
+  // Lists the Bridge searches (entity_search.py LIST_DOMAINS and
+  // SEARCH_ONLY_DOMAINS): 'icon_sources' for an icon color's source entity,
+  // 'any' for a field that takes every entity (a message rule's).
   const ENTITY_REMOTE_LISTS = new Set(['sensors', 'binary_sensors', 'numbers', 'selects', 'datetimes',
     'weathers', 'switches', 'media', 'climates', 'covers', 'cameras', 'images', 'locks', 'alarm_panels', 'fans',
-    'energy', 'scenes', 'calendars', 'vacuums', 'places']);
+    'energy', 'scenes', 'calendars', 'vacuums', 'places', 'icon_sources', 'any']);
+  // The panel's own lists whose entries are entities: what 'any' shows
+  // without a Bridge that searches it.
+  const ENTITY_LOCAL_ENTITY_LISTS = ['sensors', 'binary_sensors', 'numbers', 'selects', 'datetimes', 'weathers',
+    'switches', 'media', 'climates', 'covers', 'cameras', 'locks', 'alarm_panels', 'fans', 'calendars', 'vacuums'];
   const ENTITY_REMOTE_DELAY_MS = 250;
   const ENTITY_REMOTE_POLL_MS = 120;
   const ENTITY_REMOTE_TIMEOUT_MS = 5000;
@@ -3142,7 +3837,9 @@ async function saveGestureEdge(select) {
   // The entries of one list key, as {value, name, icon, entity}.
   function entityPickerEntries(data, list) {
     const raw = list === 'icon_sources' && typeof iconColorSourceEntries === 'function'
-      ? iconColorSourceEntries(data) : (data && data[list]);
+      ? iconColorSourceEntries(data)
+      : list === 'any' ? ENTITY_LOCAL_ENTITY_LISTS.flatMap(key => Array.isArray(data?.[key]) ? data[key] : [])
+        : (data && data[list]);
     const seen = new Set();
     const entries = [];
     for (const entry of Array.isArray(raw) ? raw : []) {
@@ -3451,21 +4148,31 @@ async function saveGestureEdge(select) {
   // A closed field learns area and device of its entity from the Bridge,
   // once per entity; the first page often has it already.
   function entityPickerLookup(input) {
-    const list = input?.dataset?.entityPicker || '';
-    const value = input?.value || '';
+    entityPickerLearn(input?.dataset?.entityPicker || '', input?.value || '');
+  }
+
+  // The same for an entity that is in no field right now (a message rule in
+  // its list); `learned` runs once name and icon are known.
+  function entityPickerLearn(list, value, learned) {
     if (!value || !entityRemoteSupported || !ENTITY_REMOTE_LISTS.has(list) || entityRemoteAsked.has(value)) {
       return;
     }
     entityRemoteAsked.add(value);
     entityRemoteInBackground(async () => {
-      if (entityRemoteInfo.has(value)) return;
+      // An open list's page may have brought it meanwhile.
+      if (entityRemoteInfo.has(value)) {
+        if (learned) learned();
+        return;
+      }
       if (entityPickerOpen) {
         entityRemoteAsked.delete(value);
         return;
       }
       const answer = await entityRemoteSearch(list, value, ++entityRemoteGeneration, 0);
       const item = answer && (answer.r || []).find(entry => entry.v === value);
-      if (item) entityPickerShowRemote([item]);
+      if (!item) return;
+      entityPickerShowRemote([item]);
+      if (learned) learned();
     });
   }
 
@@ -4106,7 +4813,9 @@ async function saveGestureEdge(select) {
     // Home's head always shows its circle: no "No icon" there, nor for a
     // rule, whose Automatic keeps the tile's own icon.
     // A Camera tile's entry has both, like a tile (types/camera/admin.js).
-    const none = (open.rule && !open.entry) || (!open.entry && document.getElementById(open.tab + '_tile_icon')?.dataset.autoIcon)
+    // A message rule's icon (data-icon-always): Automatic or an icon, like Home.
+    const none = (open.rule && !open.entry) || open.button?.dataset.iconAlways ||
+      (!open.entry && document.getElementById(open.tab + '_tile_icon')?.dataset.autoIcon)
       ? '' : choice('none', 'cancel', t('iconPickerNone'), t('iconPickerNoneHint'));
     let html = open.query ? '' : '<div class="icon-picker-choices' + (none ? '' : ' single') + '">' +
       choice('', open.entry ? open.button.dataset.iconAuto : tileAutomaticIcon(open.tab), t('iconPickerAuto'),
@@ -4197,7 +4906,13 @@ async function saveGestureEdge(select) {
     pop.classList.remove('sheet');
     const across = row.getBoundingClientRect();
     const own = open.rule && !open.entry ? open.button.getBoundingClientRect() : across;
-    const rect = { left: across.left, width: across.width, top: own.top, bottom: own.bottom };
+    // Never wider than the tile panel's list (user 2026-12-09: across a
+    // whole settings card it was far too wide): in a wider row it ends at
+    // its button's right edge.
+    const width = Math.min(across.width, 440);
+    const edge = open.button ? open.button.getBoundingClientRect().right : across.right;
+    const left = width < across.width ? Math.max(across.left, Math.min(edge, across.right) - width) : across.left;
+    const rect = { left, width, top: own.top, bottom: own.bottom };
     const below = window.innerHeight - rect.bottom - 12;
     const above = rect.top - 12;
     const up = below < 300 && above > below;
@@ -4572,6 +5287,10 @@ async function saveGestureEdge(select) {
     if (Number(tile.type) === 15 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'media_layout')) {
       tile.sensor_display_mode = String(snapshot.media_layout) === '1' ? 1 : 0;
     }
+    // The Media tile's extra controls in key_code (types/media/admin.js).
+    if (Number(tile.type) === 15 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'media_volume')) {
+      tile.key_code = mediaTileOptionBits(snapshot);
+    }
     // The Camera tile's picture options in their stored fields (types/camera/admin.js).
     if (Number(tile.type) === 18 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'camera_display')) {
       tile.sensor_display_mode = String(snapshot.camera_display) === '1' ? 1 : 0;
@@ -4601,6 +5320,11 @@ async function saveGestureEdge(select) {
         const value = Number(snapshot.calendar_week_start);
         tile.sensor_decimals = [0, 1, 6].includes(value) ? value : 255;
       }
+    }
+    // The Timer's preset length in seconds (types/timer/admin.js, timer_preset.h).
+    if (Number(tile.type) === 30 && snapshot && Object.prototype.hasOwnProperty.call(snapshot, 'timer_length')) {
+      const seconds = Number(snapshot.timer_length);
+      tile.sensor_gauge_min = Number.isFinite(seconds) && seconds > 0 ? Math.min(Math.floor(seconds), 24 * 3600) : 0;
     }
     if (snapshot && (Object.prototype.hasOwnProperty.call(snapshot, 'clock_show_time') || Object.prototype.hasOwnProperty.call(snapshot, 'clock_show_date'))) {
       let flags = 0;
@@ -4689,10 +5413,10 @@ async function saveGestureEdge(select) {
   // Rules (every tile type, "src ..." in the record): the tile's own entity
   // or another one, entity color or own rules, coloring the icon and/or
   // tinting the tile (tile_icon_source.cpp). Scene, Folder, Back, Camera,
-  // Clock and Text have no entity of their own and use another entity only
+  // Clock, Text and Timer have no entity of their own and use another entity only
   // (tileTypeHasFixedIconColorOnly / tileTypeRulesUseOwnEntity in
   // tile_type_policy.h).
-  const ICON_COLOR_FIXED_TYPES = ['2', '4', '8', '9', '10', '18'];
+  const ICON_COLOR_FIXED_TYPES = ['2', '4', '8', '9', '10', '18', '30'];
   const ICON_COLOR_OWN_TYPES = ['1', '5', '12', '14', '15', '17', '19', '20', '21', '22', '23', '24', '25', '26', '29'];
   // The own entity field of each type (pairs, not an object with numeric keys).
   const ICON_COLOR_ENTITY_FIELDS = [['1', '_sensor_entity'], ['5', '_switch_entity'], ['12', '_weather_entity'],
@@ -7968,6 +8692,13 @@ async function saveGestureEdge(select) {
       updateDraft(tab);
       scheduleAutoSave(tab);
     });
+    // The Timer tile's preset length (types/timer/admin.js): all empty is a link tile.
+    for (const [field, key] of [['_timer_hours', 'timerHours'], ['_timer_minutes', 'timerMinutes'],
+                                ['_timer_seconds', 'timerSeconds']]) {
+      bindLive(document.getElementById(prefix + field), 'input', key, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
     bindLive(energyUnitInput, 'input', 'energyUnit', () => { updateEnergyValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energyDecimalsInput, 'input', 'energyDecimals', () => { updateEnergyValuePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     bindLive(energyValueFontSelect, 'change', 'energyValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
@@ -8043,6 +8774,12 @@ async function saveGestureEdge(select) {
     bindLive(document.getElementById(prefix + '_cover_value_font'), 'change', 'coverValueFont', () => { updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab); });
     // The Media popup's layout (cover left or centred); the tile looks the same.
     bindLive(document.getElementById(prefix + '_media_layout'), 'change', 'mediaLayout', () => { updateDraft(tab); scheduleAutoSave(tab); });
+    // The Media tile's extra controls (#159): the preview shows them.
+    for (const field of ['media_volume', 'media_more']) {
+      bindLive(document.getElementById(prefix + '_' + field), 'change', field, () => {
+        updateTilePreview(tab); updateDraft(tab); scheduleAutoSave(tab);
+      });
+    }
     bindLive(coverSelect, 'change', 'coverEntity', () => {
       maybeFillTitleFromEntity(tab, '_cover_entity');
       updateTilePreview(tab);
@@ -8441,6 +9178,7 @@ async function saveGestureEdge(select) {
         !isExplicitlyDisabledValue(rawIcon)) {
       iconName = 'video';
     }
+    if (previewKind === 'timer_tile') iconName = timerPreviewIcon(rawIcon, iconName);
     let climatePreviewState = null;
     if (previewKind === 'climate') {
       climatePreviewState = parseClimatePreviewPayload(
@@ -8483,6 +9221,9 @@ async function saveGestureEdge(select) {
 
     resetTileClasses(tileElem, meta.css ? ['tile', meta.css] : ['tile']);
     if (type === '5') applySwitchPreviewLayout(tileElem, switchStyle, halfHeight, switchUpright);
+    const timerSeconds = previewKind === 'timer_tile'
+      ? timerLengthSeconds(prefix) : 0;
+    if (previewKind === 'timer_tile') applyTimerPreviewLayout(tileElem, timerSeconds);
     tileElem.style.background = '';
     delete tileElem.dataset.bgOpacity;
     tileElem.dataset.type = type;
@@ -8573,7 +9314,8 @@ async function saveGestureEdge(select) {
               ? devicePreviewColor(deviceKind, devicePreviewState)
               : (previewKind === 'binary_sensor'
                 ? binarySensorPreviewColor(binarySensorPreviewState)
-                : (calendarTile ? calendarPreviewIconColor(calendarTile) : '')))), ruleFill);
+                : (calendarTile ? calendarPreviewIconColor(calendarTile)
+                  : (previewKind === 'timer_tile' ? TIMER_PREVIEW_AMBER : ''))))), ruleFill);
       if (typeof setPreviewRuleFill === 'function') setPreviewRuleFill(tileElem, ruleFill);
       // A matching rule shows its own icon (tile_rule_icon.h); weather icons
       // keep their own.
@@ -8589,7 +9331,8 @@ async function saveGestureEdge(select) {
         titleFromEntity(cameraEntity);
     }
     if (calendarTile) displayTitle = calendarPreviewTitle(calendarTile, displayTitle);
-    if (displayTitle) {
+    // The Timer tile shows its name at the bottom (timerPreviewHtml).
+    if (displayTitle && previewKind !== 'timer_tile') {
       html += '<div class="tile-title" id="' + tileId + '-title">' +
         tileTitleHtml(displayTitle) + '</div>';
     }
@@ -8682,6 +9425,7 @@ async function saveGestureEdge(select) {
     }
 
     if (previewKind === 'switch') html += switchPreviewExtraHtml(switchStyle, halfHeight);
+    if (previewKind === 'timer_tile') html += timerPreviewHtml(title, timerSeconds, tileId + '-title');
 
     html += getTileResizeHandlesHtml(type);
     // A title or icon moves the clock down (clock/renderer.cpp).
@@ -8705,7 +9449,8 @@ async function saveGestureEdge(select) {
         mediaEntity ? (sensorMetaCache.mediaValues?.[mediaEntity] ?? '') : ''), {
         sensor_entity: mediaEntity,
         span_w: tileSpan('span_w'),
-        span_h: tileSpan('span_h')
+        span_h: tileSpan('span_h'),
+        key_code: mediaTileOptionsFromInputs(prefix)
       }, iconName, mediaEntity ? (sensorMetaCache.names?.[mediaEntity] || '') : '');
     }
     if (previewKind === 'power_flow' && typeof applyPowerFlowPreview === 'function') {
@@ -10358,6 +11103,9 @@ async function saveGestureEdge(select) {
       fd.append('key_modifier', tile.key_modifier || 20);
       fd.append('clock_time_format', (tile.sensor_gauge_min !== undefined && tile.sensor_gauge_min !== null) ? tile.sensor_gauge_min : 0);
       fd.append('clock_date_format', (tile.sensor_gauge_max !== undefined && tile.sensor_gauge_max !== null) ? tile.sensor_gauge_max : 0);
+    } else if (safeType === 30) {
+      // The Timer's preset length in seconds (types/timer/web_handler.cpp).
+      fd.append('timer_length', Number(tile.sensor_gauge_min) > 0 ? String(Math.floor(Number(tile.sensor_gauge_min))) : '0');
     } else if (safeType === 12) {
       fd.append('weather_entity', tile.sensor_entity || tile.weather_entity || '');
       fd.append('weather_temperature_sensor', tile.weather_temperature_sensor || '');
@@ -10389,6 +11137,9 @@ async function saveGestureEdge(select) {
     } else if (safeType === MEDIA_TILE_TYPE) {
       fd.append('media_entity', tile.sensor_entity || tile.media_entity || '');
       fd.append('media_layout', Number(tile.sensor_display_mode) === 1 ? '1' : '0');
+      const mediaBits = Number(tile.key_code) || 0;
+      fd.append('media_volume', (mediaBits & 1) ? '1' : '0');
+      fd.append('media_more', (mediaBits & 2) ? '1' : '0');
     } else if (safeType === 17) {
       fd.append('climate_entity', tile.sensor_entity || tile.climate_entity || '');
       fd.append(
@@ -11374,6 +12125,8 @@ async function saveGestureEdge(select) {
     if (typeValue === '5') {
       applySwitchPreviewLayout(el, tile.switch_style, Number(tile.span_h) === 0.5, Number(tile.bar_orientation) === 1);
     }
+    // The Timer's preset length in seconds (sensor_gauge_min, timer_preset.h).
+    if (typeValue === '30') applyTimerPreviewLayout(el, tile.sensor_gauge_min);
     el.dataset.type = typeValue;
     // Every circle shows, in its icon's color (user 2026-10-11: no circle options).
     el.dataset.iconDisc = '0';
@@ -11433,6 +12186,7 @@ async function saveGestureEdge(select) {
           !isExplicitlyDisabledValue(rawIcon)) {
         iconName = 'video';
       }
+      if (previewKind === 'timer_tile') iconName = timerPreviewIcon(rawIcon, iconName);
       let climatePreviewState = null;
       if (previewKind === 'climate') {
         climatePreviewState = parseClimatePreviewPayload(
@@ -11492,7 +12246,8 @@ async function saveGestureEdge(select) {
                 ? devicePreviewColor(deviceKind, devicePreviewState)
                 : (previewKind === 'binary_sensor'
                   ? binarySensorPreviewColor(binarySensorPreviewState)
-                  : (previewKind === 'calendar' ? calendarPreviewIconColor(tile) : '')))), ruleFill);
+                  : (previewKind === 'calendar' ? calendarPreviewIconColor(tile)
+                    : (previewKind === 'timer_tile' ? TIMER_PREVIEW_AMBER : ''))))), ruleFill);
         if (typeof setPreviewRuleFill === 'function') setPreviewRuleFill(el, ruleFill);
         // A matching rule shows its own icon (tile_rule_icon.h); weather
         // icons keep their own.
@@ -11508,7 +12263,8 @@ async function saveGestureEdge(select) {
           titleFromEntity(tile.sensor_entity);
       }
       if (previewKind === 'calendar') displayTitle = calendarPreviewTitle(tile, displayTitle, sensorMeta);
-      if (displayTitle.length) {
+      // The Timer tile shows its name at the bottom (timerPreviewHtml).
+      if (displayTitle.length && previewKind !== 'timer_tile') {
         html += '<div class="tile-title" id="' + tab + '-tile-' + index + '-title">' +
           tileTitleHtml(displayTitle) + '</div>';
       }
@@ -11580,6 +12336,9 @@ async function saveGestureEdge(select) {
         }
       }
       if (previewKind === 'switch') html += switchPreviewExtraHtml(tile.switch_style, Number(tile.span_h) === 0.5);
+      if (previewKind === 'timer_tile') {
+        html += timerPreviewHtml(displayTitle, tile.sensor_gauge_min, tab + '-tile-' + index + '-title');
+      }
       html += getTileResizeHandlesHtml(typeValue);
       // A media tile's shown artwork survives the re-render; applyMediaPreview
       // keeps it when it is still the same picture.
@@ -13603,8 +14362,9 @@ async function saveGestureEdge(select) {
     return true;
   }
 
-  // Home and the pages show the dots in their head and the gear; a page
-  // left the fields shows its X again (home_bar.cpp). Only what differs is
+  // Home and the pages show the dots in their head; a page that left the
+  // fields shows its way back again (home_bar.cpp; admin.css shows the
+  // head-back pill without the dots). Only what differs is
   // touched: rebuilding the dots for every folder tab the page loaded made
   // them blink (user 2026-10-12). The layout window passes its own pages.
   function syncPageHeads(pages = pageFolders()) {
@@ -13632,15 +14392,13 @@ async function saveGestureEdge(select) {
         }
       }
       if (folder === 0) return;
+      // No head has a button of its own any more: every folder's follows
+      // Home's hidden gear (the time at the screen's right).
       const button = head.querySelector('.head-button');
-      const icon = button?.querySelector('i');
-      if (!button || !icon) return;
+      if (!button) return;
       const homeGear = document.querySelector('#tab-tiles-folder0 .head-bar-preview .head-gear');
-      const iconClass = 'mdi ' + (page > 0 ? 'mdi-cog' : 'mdi-window-close');
-      if (button.classList.contains('head-gear') !== page > 0) button.classList.toggle('head-gear', page > 0);
-      const off = page > 0 && !!homeGear?.classList.contains('is-off');
+      const off = !homeGear || homeGear.classList.contains('is-off');
       if (button.classList.contains('is-off') !== off) button.classList.toggle('is-off', off);
-      if (icon.className !== iconClass) icon.className = iconClass;
     });
   }
 
@@ -14121,14 +14879,19 @@ async function saveGestureEdge(select) {
   // beside the layout's screen first; the Settings tile to the screen's first
   // free spot from the bottom right (like a new Settings tile, and the panel
   // for a layout stored without it: tile_config.cpp showUnplacedSettingsTile).
-  function layoutSettle(key, tiles) {
+  // The screensaver's tiles keep to its rows in the storage too: the window
+  // draws them there only (normalizeTileLayout, firstAllowedGridRow), and
+  // spots above those rows were all drawn on the first allowed row, one on
+  // the other (user 2026-12-09).
+  function layoutSettle(key, tiles, tab) {
     const canvas = layoutCanvas();
+    const top = tab && isScreensaverTileTab(tab) ? screensaverFirstRow(key, LAYOUTS[key].rows) : 0;
     const cols2 = canvas.cols * 2, rows2 = canvas.rows * 2;
     // The window's grid while it settles (the storage may grow below).
     if (layoutWindow) useLayoutGrid();
     const taken = Array.from({length: rows2}, () => Array(cols2).fill(false));
     const fits = (col, row, w, h) => {
-      if (col < 0 || row < 0 || col + w > canvas.cols || row + h > canvas.rows) return false;
+      if (col < 0 || row < top || col + w > canvas.cols || row + h > canvas.rows) return false;
       for (let r = row * 2; r < (row + h) * 2; r++) for (let c = col * 2; c < (col + w) * 2; c++) if (taken[r][c]) return false;
       return true;
     };
@@ -14253,7 +15016,7 @@ async function saveGestureEdge(select) {
       });
     }
     return layoutSettle(key, layoutParkSettings(tab, L.bar ? tiles.map(tile => (layoutUsed(tile) &&
-      layoutBarHidden(tile, tab) ? layoutBarTile(tile) : tile)) : tiles, !!layoutWindow.settingsParked?.[key]));
+      layoutBarHidden(tile, tab) ? layoutBarTile(tile) : tile)) : tiles, !!layoutWindow.settingsParked?.[key]), tab);
   }
 
   // The window's start: the layout's saved places; a layout never set up is
@@ -14271,7 +15034,7 @@ async function saveGestureEdge(select) {
           tile._unplaced = true;
         }
       });
-      return layoutSettle(key, layoutParkSettings(tab, tiles, !!layoutWindow.savedSettingsParked?.[key]));
+      return layoutSettle(key, layoutParkSettings(tab, tiles, !!layoutWindow.savedSettingsParked?.[key]), tab);
     }
     const places = layoutWindow.data.places?.[key]?.[layoutFolderId(tab)];
     if (!places) return takeoverTiles(tab, key, 'classic');
@@ -14286,7 +15049,7 @@ async function saveGestureEdge(select) {
         tile._unplaced = true;
       }
       return tile;
-    }), !!layoutWindow.savedSettingsParked?.[key]));
+    }), !!layoutWindow.savedSettingsParked?.[key]), tab);
   }
 
   // Every tile's place on every page, to tell unsaved changes.
@@ -14408,7 +15171,7 @@ async function saveGestureEdge(select) {
         : {span_w: 1, span_h: 1});
       return Object.assign(moved, {_unplaced: true, _screen: true});
     });
-    return back ? layoutSettle(key, out) : out;
+    return back ? layoutSettle(key, out, tab) : out;
   }
 
   // The fields with the window's pages: Home's tiles laid out again (its
@@ -14520,8 +15283,29 @@ async function saveGestureEdge(select) {
   function layoutRed(tile, key, tab) {
     return !layoutInside(tile, key, tab) && (layoutMustReach(tile.type) || !layoutParked(tile, key));
   }
+  // Tiles on the layout's screen that lie on another one there: the panel
+  // refuses such places (/api/layouts "Tile overlaps"), so they are red and
+  // block "Speichern" like a tile over the edge (user 2026-12-09: the save
+  // failed without a word).
+  function layoutOverlapped(tab) {
+    const key = layoutWindow.key;
+    const tiles = getTilesData(tab);
+    const on = tiles.map((tile, index) => index).filter(index => layoutShown(tiles[index]) &&
+      !(Number(tiles[index].type) === 7 && tiles[index].layout_hidden) && layoutInside(tiles[index], key, tab));
+    const hit = new Set();
+    for (let a = 0; a < on.length; a++) for (let b = a + 1; b < on.length; b++) {
+      const A = tiles[on[a]], B = tiles[on[b]];
+      if (A.col < B.col + B.span_w && B.col < A.col + A.span_w && A.row < B.row + B.span_h && B.row < A.row + A.span_h) {
+        hit.add(on[a]);
+        hit.add(on[b]);
+      }
+    }
+    return hit;
+  }
   function redCount(tab) {
-    return getTilesData(tab).filter(tile => layoutShown(tile) && layoutRed(tile, layoutWindow.key, tab)).length;
+    const overlapped = layoutOverlapped(tab);
+    return getTilesData(tab).filter((tile, index) => layoutShown(tile) &&
+      (layoutRed(tile, layoutWindow.key, tab) || overlapped.has(index))).length;
   }
   function parkedCount(tab) {
     return getTilesData(tab).filter(tile => layoutShown(tile) && !layoutRed(tile, layoutWindow.key, tab) &&
@@ -14534,13 +15318,15 @@ async function saveGestureEdge(select) {
 
   function markLayoutRed(tab) {
     if (!layoutWindow || layoutWindow.tab !== tab) return;
+    const overlapped = layoutOverlapped(tab);
     document.querySelectorAll(`#tab-tiles-${tab} .setup-grid > .tile`).forEach(el => {
       // A page in its field is reached by its dot: never red (page-fields.js).
       const place = !el.classList.contains('empty') && !el.classList.contains('page-field-tile') &&
         el.dataset.col !== undefined
         ? {type: el.dataset.type, col: Number(el.dataset.col), row: Number(el.dataset.row),
           span_w: Number(el.dataset.spanW), span_h: Number(el.dataset.spanH)} : null;
-      const red = !!place && layoutRed(place, layoutWindow.key, tab);
+      const red = !!place && (layoutRed(place, layoutWindow.key, tab) ||
+        overlapped.has(Number(el.id.slice((tab + '-tile-').length))));
       el.classList.toggle('setup-red', red);
       el.classList.toggle('setup-parked', !!place && !red && !layoutInside(place, layoutWindow.key, tab));
     });
@@ -17825,11 +18611,12 @@ function maybeFillTitleFromEnergy(tab) {
     if (bits & 1) {
       node(l.ring, l.ring, POWER_FLOW_COLORS.header,
         normalizeMdiIconName(tile?.icon_name || '') || 'lightning-bolt');
+      // The title left beside the header circle (renderer.cpp, #156/#169).
       if (tile?.title) {
         const right = width - L.titleRight;
         const left = r(l.ring * 2) + L.valueGap;
         html += '<div style="position:absolute;left:' + r(left) + 'px;top:' + r(L.titleTop) + 'px;width:' +
-          r(right - left) + 'px;line-height:' + L.valueLine + 'px;font-size:' + L.valuePx + 'px;text-align:right;color:' +
+          r(right - left) + 'px;line-height:' + L.valueLine + 'px;font-size:' + L.valuePx + 'px;text-align:left;color:' +
           text + ';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + escapeHtml(tile.title) + '</div>';
       }
     }
@@ -20285,6 +21072,38 @@ function maybeFillTitleFromMedia(tab) {
     // (applyMediaPreview in updateTilePreview); nothing to refresh here.
   }
 
+  // The tile's extra controls (#159): key_code bits (tile_config.h
+  // kMediaVolumeBit, kMediaMoreBit) behind two checkboxes.
+  const MEDIA_TILE_OPTIONS = Object.freeze([['media_volume', 1], ['media_more', 2]]);
+
+  // Stored tiles carry key_code, copied form data (clipboard.js) and
+  // snapshots the option fields.
+  function mediaTileOptionBits(source) {
+    if (source && Object.prototype.hasOwnProperty.call(source, 'media_volume')) {
+      let bits = 0;
+      for (const [name, bit] of MEDIA_TILE_OPTIONS) {
+        if (['1', 'true', 'on'].includes(String(source?.[name] ?? '0'))) bits |= bit;
+      }
+      return bits;
+    }
+    return (Number(source?.key_code) || 0) & 3;
+  }
+
+  function mediaTileOptionsFromInputs(tab) {
+    let bits = 0;
+    for (const [name, bit] of MEDIA_TILE_OPTIONS) {
+      if (document.getElementById(tab + '_' + name)?.checked) bits |= bit;
+    }
+    return bits;
+  }
+
+  function mediaTileSetOptions(tab, bits) {
+    for (const [name, bit] of MEDIA_TILE_OPTIONS) {
+      const box = document.getElementById(tab + '_' + name);
+      if (box) box.checked = (bits & bit) !== 0;
+    }
+  }
+
   function loadMediaFields(tab, data) {
     loadIconColorFields(tab, data);
     const prefix = tab;
@@ -20292,6 +21111,7 @@ function maybeFillTitleFromMedia(tab) {
     if (el) el.value = data.sensor_entity || data.media_entity || '';
     const layout = document.getElementById(prefix + '_media_layout');
     if (layout) layout.value = Number(data.sensor_display_mode) === 1 ? '1' : '0';
+    mediaTileSetOptions(tab, mediaTileOptionBits(data));
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
     maybeFillTitleFromMedia(tab);
     updateMediaValuePreview(tab);
@@ -20304,6 +21124,8 @@ function maybeFillTitleFromMedia(tab) {
     formData.append('media_entity', entity);
     formData.append('sensor_entity', entity);
     formData.append('media_layout', document.getElementById(prefix + '_media_layout')?.value === '1' ? '1' : '0');
+    const bits = mediaTileOptionsFromInputs(tab);
+    for (const [name, bit] of MEDIA_TILE_OPTIONS) formData.append(name, (bits & bit) ? '1' : '0');
   }
 
   function resetMediaFields(tab) {
@@ -20313,6 +21135,7 @@ function maybeFillTitleFromMedia(tab) {
     if (el) el.value = '';
     const layout = document.getElementById(prefix + '_media_layout');
     if (layout) layout.value = '0';
+    mediaTileSetOptions(tab, 0);
     if (typeof syncSwitchChoices === 'function') syncSwitchChoices(tab);
   }
 
@@ -20343,7 +21166,12 @@ function maybeFillTitleFromMedia(tab) {
       channel: field('media_channel'),
       cover: field('entity_picture') || field('media_image_url'),
       features: data.supported_features !== undefined && data.supported_features !== null &&
-        Number.isFinite(features) && features >= 0 ? Math.round(features) : null
+        Number.isFinite(features) && features >= 0 ? Math.round(features) : null,
+      // What the tile's extra controls need (tile_extras.cpp).
+      volume: data.volume_level !== undefined && data.volume_level !== null &&
+        Number.isFinite(Number(data.volume_level)) ? Number(data.volume_level) : null,
+      shuffle: typeof data.shuffle === 'boolean' ? data.shuffle : null,
+      repeat: field('repeat')
     };
   }
 
@@ -20366,6 +21194,26 @@ function maybeFillTitleFromMedia(tab) {
       playPause: anyState ? has(16384 | 1)
         : (playing && has(1)) || ((paused || name === 'idle') && has(16384)) || (name === 'on' && has(16384 | 1)),
     };
+  }
+
+  // media/tile_extras.cpp: the tile's speaker (option bit 1) while the player
+  // runs and reports a volume it can set, the three dots (bit 2) while it
+  // offers on/off, stop, shuffle or repeat (media_controls::power / shown).
+  function mediaPreviewExtras(state, bits) {
+    const name = String(state?.state || '').trim().toLowerCase();
+    const features = state?.features;
+    const known = features !== null && features !== undefined;
+    const has = bit => known && (features & bit) !== 0;
+    const off = name === 'off' || name === 'standby';
+    const anyState = !name || name === 'unavailable';
+    const transport = anyState || name === 'playing' || name === 'paused';
+    const volume = (bits & 1) !== 0 && !off && state?.volume !== null && state?.volume !== undefined &&
+      (!known || has(4));
+    const power = known && !!name && name !== 'unavailable' && (off ? has(128) : has(256));
+    const stop = transport && has(4096);
+    const shuffle = transport && has(32768) && state?.shuffle !== null && state?.shuffle !== undefined;
+    const repeat = transport && has(262144) && !!state?.repeat;
+    return {volume, more: (bits & 2) !== 0 && (power || stop || shuffle || repeat)};
   }
 
   // media/state_icon.h: the player's icon in its state form (speaker-play,
@@ -20399,12 +21247,22 @@ function maybeFillTitleFromMedia(tab) {
     return MEDIA_I18N[labels[key]] || MEDIA_I18N.noPlayback;
   }
 
+  // media_state_label::text(): the player's state on the header's state line
+  // in the panel's words; an unknown state leaves the line empty.
+  function mediaPreviewStateLine(state) {
+    const key = String(state || '').trim().toLowerCase();
+    const known = ['playing', 'paused', 'idle', 'standby', 'off', 'on', 'unavailable', 'unknown'];
+    return known.includes(key) ? (MEDIA_I18N[key] || '') : '';
+  }
+
   // Positions the title and subtitle like set_media_cover_text_layout().
   // The playing bars stand over the title in the same centred block.
   function mediaPreviewTextLayout(L, width, height, large, coverVisible, hasSubtitle, hasBars = false) {
     const top = large ? L.coverTop : L.coverTopSmall;
     const footer = L.button - L.buttonBottom + L.footerGap;
-    const side = Math.max(1, Math.min(L.maxCover, Math.trunc(width * 42 / 100), height - top - footer));
+    // media/cover_geometry.h cover_side: the free height, at most 60 % of the
+    // width and the Bridge's picture (maxCover).
+    const side = Math.max(1, Math.min(L.maxCover, Math.trunc(width * 60 / 100), height - top - footer));
     const textX = coverVisible ? side + L.textAfterCover : L.textLeft;
     const titleHeight = (large ? L.title : L.titleSmall).line;
     const gap = hasSubtitle ? L.subtitleGap : 0;
@@ -20480,6 +21338,14 @@ function maybeFillTitleFromMedia(tab) {
       if (icon) icon.insertAdjacentHTML('afterend', title);
       else el.insertAdjacentHTML('afterbegin', title);
     }
+    // The name and the player's state beside the disc like the panel's
+    // shared header (tile_header.h): "--" until a state is known.
+    el.querySelectorAll(':scope > .tile-media-state').forEach(node => node.remove());
+    const stateHtml = '<div class="tile-media-state">' +
+      escapeHtml(state ? mediaPreviewStateLine(state.state) : '--') + '</div>';
+    const titleNode = el.querySelector(':scope > .tile-title');
+    if (titleNode) titleNode.insertAdjacentHTML('afterend', stateHtml);
+    else el.insertAdjacentHTML('afterbegin', stateHtml);
 
     const spanW = Math.max(1, Number(tile?.span_w) || 1);
     const spanH = Math.max(1, Number(tile?.span_h) || 1);
@@ -20569,9 +21435,14 @@ function maybeFillTitleFromMedia(tab) {
       const playing = String(state?.state || '').trim().toLowerCase() === 'playing';
       const shown = mediaPreviewControls(state);
       const buttonY = height - L.button + L.buttonBottom;
+      // A narrow tile with the extra controls (tile_extras.cpp build): the
+      // five buttons spread evenly from edge to edge.
+      const edge = L.padH + L.coverLeft;
+      const step = Math.trunc((cardW - 2 * edge - L.button) / 4);
+      const sideOffset = ((Number(tile?.key_code) || 0) & 3) && step < L.buttonSide ? step : L.buttonSide;
       const iconTop = (Math.trunc((L.button - L.iconLine) / 2) + L.iconEmDy) * scale;
-      for (const [offset, icon, primary, visible] of [[-L.buttonSide, 'skip-previous', false, shown.previous],
-        [0, playing ? 'pause' : 'play', true, shown.playPause], [L.buttonSide, 'skip-next', false, shown.next]]) {
+      for (const [offset, icon, primary, visible] of [[-sideOffset, 'skip-previous', false, shown.previous],
+        [0, playing ? 'pause' : 'play', true, shown.playPause], [sideOffset, 'skip-next', false, shown.next]]) {
         if (!visible) continue;
         const x = Math.trunc((width - L.button) / 2) + offset;
         html += '<div class="media-preview-control' + (primary ? ' media-preview-play' : '') +
@@ -20579,6 +21450,18 @@ function maybeFillTitleFromMedia(tab) {
           'width:' + (L.button * scale).toFixed(2) + 'px;height:' + (L.button * scale).toFixed(2) + 'px;' +
           '">' +
           '<i class="mdi mdi-' + icon + '" style="top:' + iconTop.toFixed(2) + 'px"></i></div>';
+      }
+      // The speaker on the cover's left edge, the three dots mirrored on the
+      // right (tile_extras.cpp); they open their boxes only on the panel.
+      const extras = mediaPreviewExtras(state, (Number(tile?.key_code) || 0) & 3);
+      const level = Number(state?.volume) || 0;
+      const speaker = level <= 0 ? 'volume-off' : level < 0.35 ? 'volume-low' : level < 0.7 ? 'volume-medium' : 'volume-high';
+      for (const [x, icon, visible] of [[L.coverLeft, speaker, extras.volume],
+        [width - L.button - L.coverLeft, 'dots-horizontal', extras.more]]) {
+        if (!visible) continue;
+        html += '<div class="media-preview-control' + (unavailable ? ' media-preview-disabled' : '') + '" style="' +
+          at(x, buttonY) + 'width:' + (L.button * scale).toFixed(2) + 'px;height:' + (L.button * scale).toFixed(2) +
+          'px;">' + '<i class="mdi mdi-' + icon + '" style="top:' + iconTop.toFixed(2) + 'px"></i></div>';
       }
     }
     el.querySelectorAll(':scope > :is(.media-preview-cover, .media-preview-title, .media-preview-subtitle, ' +
@@ -23291,20 +24174,18 @@ function maybeFillTitleFromMedia(tab) {
   }
 
   // The head over the picture (camera_picture_layout::head): the circle in
-  // the corner, the title on a pill mirrored into the other corner, or one
-  // shared pill when less than a grid gap would stay free between them or the
-  // title does not fit its pill.
-  function cameraPictureHead(cardW, inset, disc, shrink, pad, gap, text) {
+  // the corner, behind it one pill in the card color from the circle's left
+  // edge (its rounding under the circle) to the title's end; the title two insets after the circle box like
+  // every tile's. A title that does not fit takes the pill up to the head's
+  // right inset ("cut").
+  function cameraPictureHead(cardW, inset, disc, shrink, pad, text) {
     text = Math.max(0, text);
-    const boxW = text + 2 * (pad + shrink);
-    const pillX = cardW - inset - boxW;
-    const circleRight = inset + disc - shrink;
-    if (pillX + shrink - circleRight >= gap) {
-      return {shared: false, pillX, pillW: boxW, textX: pillX + shrink + pad, textW: text};
-    }
-    const textX = inset + disc;
-    return {shared: true, pillX: inset, pillW: cardW - 2 * inset, textX,
-            textW: Math.max(0, cardW - inset - shrink - pad - textX)};
+    const pillX = inset;
+    const textX = inset + disc + 2 * inset;
+    const end = textX + text + pad + shrink;
+    const maxEnd = cardW - inset;
+    if (end <= maxEnd) return {cut: false, pillX, pillW: end - pillX, textX, textW: text};
+    return {cut: true, pillX, pillW: maxEnd - pillX, textX, textW: Math.max(0, maxEnd - shrink - pad - textX)};
   }
 
   let cameraMeasureContext = null;
@@ -23356,9 +24237,11 @@ function maybeFillTitleFromMedia(tab) {
     if (!tileElem) return;
     const on = !!options?.picture && !halfHeight;
     tileElem.classList.toggle('camera-picture', on);
-    tileElem.classList.remove('camera-head-shared');
+    tileElem.classList.remove('camera-head-cut');
     if (!on) return;
     tileElem.style.setProperty('--camera-head-opa', String((100 - cameraTransparency(options.transparency)) / 100));
+    // The pill behind the circle in the card's color (cameraHeadBackground).
+    tileElem.style.setProperty('--camera-head-card', cameraHeadBackground(cameraHeadSurface(options, halfHeight)));
     const title = tileElem.querySelector(':scope > .tile-title');
     if (!title || typeof getComputedStyle !== 'function') return;
     // One line, like the panel (hometiles_title single_line).
@@ -23370,9 +24253,9 @@ function maybeFillTitleFromMedia(tab) {
     const scale = parseFloat(getComputedStyle(tileElem).getPropertyValue('--radius-preview-scale')) || 0;
     const cardW = cameraExtent(Number(place?.col) || 0, Math.max(1, Number(place?.span_w) || 1),
                                layout.cellW, layout.gap);
-    const head = cameraPictureHead(cardW, layout.inset, layout.disc, layout.shrink, layout.pad, layout.gap,
+    const head = cameraPictureHead(cardW, layout.inset, layout.disc, layout.shrink, layout.pad,
                                    cameraTitleMetric(layout, text, title, scale));
-    tileElem.classList.toggle('camera-head-shared', head.shared);
+    tileElem.classList.toggle('camera-head-cut', head.cut);
   }
 
   // ---- The entries of a Camera tile (types/camera/camera_entries.h) ----
@@ -23461,9 +24344,10 @@ function maybeFillTitleFromMedia(tab) {
   function cameraParseRecord(record) {
     const rows = [];
     for (const line of String(record || '').split('\n')) {
-      const [kind, value, title, icon, name, context] = line.split('\t');
+      const [kind, value, title, icon, name, context, action, actionTitle, actionIcon] = line.split('\t');
       if (!cameraEntryEntity(kind, value)) continue;
-      const row = { kind, value, title: title || '', icon: icon || '', name: name || '', line: context || '' };
+      const row = { kind, value, title: title || '', icon: icon || '', name: name || '', line: context || '',
+        action: action || '', action_title: action ? actionTitle || '' : '', action_icon: action ? actionIcon || '' : '' };
       if (kind === 'c') {
         const place = cameraCoordinates(value);
         row.lat = String(place.lat);
@@ -23485,9 +24369,55 @@ function maybeFillTitleFromMedia(tab) {
     }).slice(0, CAMERA_MAX_ENTRIES);
   }
 
+  // camera_entries::normalize: the button (#178) only when set, then its
+  // title and icon only when given.
   function cameraRecordOf(rows) {
-    return cameraValidRows(rows).map(row => [row.kind, row.value, cameraEntryField(row.title, 64), cameraEntryField(row.icon, 48),
-      cameraEntryField(row.name, 64), cameraEntryField(row.line, 64)].join('\t')).join('\n');
+    return cameraValidRows(rows).map(row => {
+      const fields = [row.kind, row.value, cameraEntryField(row.title, 64), cameraEntryField(row.icon, 48),
+        cameraEntryField(row.name, 64), cameraEntryField(row.line, 64)];
+      const action = cameraEntryField(row.action, 128);
+      if (action) {
+        fields.push(action);
+        const title = cameraEntryField(row.action_title, 64);
+        const icon = cameraEntryField(row.action_icon, 48);
+        if (title || icon) fields.push(title);
+        if (icon) fields.push(icon);
+      }
+      return fields.join('\t');
+    }).join('\n');
+  }
+
+  // The button target as its picker knows it: its name and icon from Home
+  // Assistant.
+  function cameraActionEntry(tab, row) {
+    if (!row.action || typeof entityPickerEntryFor !== 'function') return null;
+    const input = document.getElementById(tab + '_camera_entry_action') || { dataset: { entityPicker: 'scenes' } };
+    return entityPickerEntryFor(input, row.action);
+  }
+
+  // The button's icon without an own one: its target's, else one by its kind
+  // (camera_popup.cpp action_icon).
+  function cameraActionAutoIcon(tab, row) {
+    const target = String(row.action || '');
+    const known = normalizeMdiIconName(cameraActionEntry(tab, row)?.icon || '');
+    if (known) return known;
+    if (target.startsWith('scene.')) return 'palette';
+    if (target.startsWith('script.')) return 'script-text-outline';
+    return 'gesture-tap-button';
+  }
+
+  function cameraActionIcon(tab, row) {
+    return normalizeMdiIconName(row.action_icon) || cameraActionAutoIcon(tab, row);
+  }
+
+  // "Auto" for the button's title (user 2026-12-11): the title is the
+  // target's name. Stored as that name; an empty title keeps the button round.
+  function cameraActionName(tab, row) {
+    return String(cameraActionEntry(tab, row)?.name || '');
+  }
+
+  function cameraActionAuto(tab, row) {
+    return !!row.action_title && row.action_title === cameraActionName(tab, row);
   }
 
   function cameraRowTitle(row) {
@@ -23565,7 +24495,24 @@ function maybeFillTitleFromMedia(tab) {
       '_icon_button">' + escapeHtml(cameraText('icon')) + '</label><input type="hidden" id="' + id + '_icon" value="' + escapeHtml(row.icon) +
       '"><button type="button" class="tile-icon-picker' + (none ? ' none' : '') + '" id="' + id + '_icon_button" data-icon-input="' + id +
       '_icon" data-icon-entry="1" data-icon-auto="' + escapeHtml(cameraRowAutoIcon(row)) + '" aria-haspopup="listbox"><i class="mdi mdi-' +
-      escapeHtml(cameraRowIcon(row)) + '"></i></button></div></div></div>';
+      escapeHtml(cameraRowIcon(row)) + '"></i></button></div></div>' +
+      // The button the popup shows for this entry (#178): what a Button tile
+      // takes, a scene, script or button; empty for none.
+      '<div class="camera-entry-action"><label for="' + id + '_action_picker">' + escapeHtml(cameraText('action')) +
+      '</label><input type="hidden" id="' + id + '_action" data-entity-picker="scenes" data-entity-empty="' +
+      escapeHtml(cameraText('actionNone')) + '" value="' + escapeHtml(row.action || '') + '"></div>' +
+      // Its own title (a pill with the title; empty: a round icon) and icon.
+      (row.action ? '<div class="tile-head-row camera-entry-action-head"><div><div class="tile-title-label"><label for="' + id +
+        '_action_title">' + escapeHtml(cameraText('title')) + '</label><button type="button" class="tile-title-auto' +
+        (cameraActionAuto(tab, row) ? ' on' : '') + '" data-camera-action-auto aria-pressed="' + (cameraActionAuto(tab, row) ? 'true' : 'false') +
+        '">' + escapeHtml(cameraText('auto')) + '</button></div><input type="text" id="' + id +
+        '_action_title" data-camera-action-title maxlength="64" value="' + escapeHtml(row.action_title || '') +
+        '"></div><div><label for="' + id + '_action_icon_button">' + escapeHtml(cameraText('icon')) +
+        '</label><input type="hidden" id="' + id + '_action_icon" value="' + escapeHtml(row.action_icon || '') +
+        '"><button type="button" class="tile-icon-picker" id="' + id + '_action_icon_button" data-icon-input="' + id +
+        '_action_icon" data-icon-entry="1" data-icon-auto="' + escapeHtml(cameraActionAutoIcon(tab, row)) +
+        '" aria-haspopup="listbox"><i class="mdi mdi-' + escapeHtml(cameraActionIcon(tab, row)) + '"></i></button></div></div>' : '') +
+      '</div>';
   }
 
   function cameraEntryPlaceholder(editor) {
@@ -23817,6 +24764,14 @@ function maybeFillTitleFromMedia(tab) {
       cameraEntriesChanged(tab);
       return;
     }
+    if (target.closest('[data-camera-action-auto]') && row) {
+      row.action_title = cameraActionAuto(tab, row) ? '' : cameraActionName(tab, row);
+      const title = document.getElementById(tab + '_camera_entry_action_title');
+      if (title) title.value = row.action_title;
+      cameraShowActionAuto(tab, row);
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (target.closest('[data-camera-auto]') && row) {
       row.title = row.title ? '' : cameraRowTitle(row);
       const title = document.getElementById(tab + '_camera_entry_title');
@@ -23841,6 +24796,19 @@ function maybeFillTitleFromMedia(tab) {
     const editor = cameraEditor(tab);
     const row = editor.rows[editor.source][editor.open];
     if (!row) return;
+    if (target.matches('[data-camera-action-title]')) {
+      row.action_title = target.value;
+      cameraShowActionAuto(tab, row);
+      cameraEntriesChanged(tab);
+      return;
+    }
+    if (target.id === tab + '_camera_entry_action_icon') {
+      row.action_icon = target.value;
+      const button = document.getElementById(tab + '_camera_entry_action_icon_button');
+      if (button) button.innerHTML = '<i class="mdi mdi-' + escapeHtml(cameraActionIcon(tab, row)) + '"></i>';
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (target.matches('[data-camera-title]')) {
       row.title = target.value === row.name ? '' : target.value;
     } else if (target.matches('[data-camera-coordinate]')) {
@@ -23876,10 +24844,38 @@ function maybeFillTitleFromMedia(tab) {
     cameraEntriesChanged(tab);
   });
 
-  // The entity picker of the open entry.
+  // The "Auto" of the button's title, lit while the title is the target's name.
+  function cameraShowActionAuto(tab, row) {
+    const auto = document.querySelector('#' + tab + '_camera_list [data-camera-action-auto]');
+    const on = cameraActionAuto(tab, row);
+    auto?.classList.toggle('on', on);
+    auto?.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  // The entity pickers of the open entry: its source and its button.
   document.addEventListener('change', event => {
     const target = event.target;
     const tab = cameraTabOf(target);
+    if (tab && target.id === tab + '_camera_entry_action') {
+      const editor = cameraEditor(tab);
+      const row = editor.rows[editor.source][editor.open];
+      if (!row) return;
+      const before = row.action;
+      // A title on "Auto" follows the new target's name.
+      const auto = cameraActionAuto(tab, { action: before, action_title: row.action_title });
+      row.action = target.value || '';
+      if (!row.action) {
+        row.action_title = '';
+        row.action_icon = '';
+      } else if (auto) {
+        row.action_title = cameraActionName(tab, row);
+      }
+      if (row.action && before && row.action !== before) renderCameraEntries(tab);
+      // Title and icon show with a button only.
+      if (!before !== !row.action) renderCameraEntries(tab);
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (!tab || target.id !== tab + '_camera_entry_value') return;
     const editor = cameraEditor(tab);
     const row = editor.rows[editor.source][editor.open];
@@ -24734,6 +25730,103 @@ function getClockPreviewLanguage() {
       const el = document.getElementById(prefix + id);
       if (el) el.value = '0';
     }
+  }
+
+  // Timer tile (types/timer, type 30): the shared fields (title, icon, icon
+  // colors) and the preset's length (timer_length in seconds, kept in
+  // sensor_gauge_min; 0 = a link tile, timer_preset.h), entered like the
+  // panel's Timer tab in hours, minutes and seconds.
+  const TIMER_MAX_SECONDS = 24 * 3600;
+  const TIMER_LENGTH_FIELDS = ['_timer_hours', '_timer_minutes', '_timer_seconds'];
+  // The timer amber (timer_ui::kAmber): the icon's color without an own one.
+  const TIMER_PREVIEW_AMBER = '#F5A524';
+
+  // The three fields' seconds: an empty field counts 0, all empty is a link
+  // tile; anything but one or two digits is no length (NaN).
+  function timerLengthFromParts(hours, minutes, seconds) {
+    const part = value => {
+      const text = String(value ?? '').trim();
+      return /^\d{1,2}$/.test(text) ? Number(text) : (text ? NaN : 0);
+    };
+    const total = part(hours) * 3600 + part(minutes) * 60 + part(seconds);
+    return Number.isFinite(total) ? Math.min(total, TIMER_MAX_SECONDS) : NaN;
+  }
+
+  function timerLengthSeconds(tab) {
+    const values = TIMER_LENGTH_FIELDS.map(field => document.getElementById(tab + field)?.value);
+    return timerLengthFromParts(...values);
+  }
+
+  // The fields for a stored length: "0", "07", "00"; all empty for a link tile.
+  function timerLengthParts(seconds) {
+    const total = Math.min(Math.floor(Number(seconds) || 0), TIMER_MAX_SECONDS);
+    if (total <= 0) return ['', '', ''];
+    const two = value => String(value).padStart(2, '0');
+    return [String(Math.floor(total / 3600)), two(Math.floor(total / 60) % 60), two(total % 60)];
+  }
+
+  // voice_timer::formatClock(): "7:00", "1:30:00"; empty for a link tile.
+  function timerLengthText(seconds) {
+    const total = Math.min(Math.floor(Number(seconds) || 0), TIMER_MAX_SECONDS);
+    if (total <= 0) return '';
+    const h = Math.floor(total / 3600), m = Math.floor(total / 60) % 60, s = total % 60;
+    const two = value => String(value).padStart(2, '0');
+    return h ? h + ':' + two(m) + ':' + two(s) : m + ':' + two(s);
+  }
+
+  function loadTimerFields(tab, data) {
+    loadIconColorFields(tab, data);
+    const parts = timerLengthParts(data ? data.sensor_gauge_min : 0);
+    TIMER_LENGTH_FIELDS.forEach((field, i) => {
+      const input = document.getElementById(tab + field);
+      if (input) input.value = parts[i];
+    });
+  }
+
+  function saveTimerFields(tab, formData) {
+    saveIconColorFields(tab, formData);
+    const seconds = timerLengthSeconds(tab);
+    formData.append('timer_length', String(Number.isFinite(seconds) ? seconds : 0));
+  }
+
+  function resetTimerFields(tab) {
+    resetIconColorFields(tab);
+    for (const field of TIMER_LENGTH_FIELDS) {
+      const input = document.getElementById(tab + field);
+      if (input) input.value = '';
+    }
+  }
+
+  function timerPreviewText(key, fallback) {
+    return (typeof TIMER_I18N === 'object' && TIMER_I18N && TIMER_I18N[key]) || fallback;
+  }
+
+  function timerPreviewIcon(rawIcon, iconName) {
+    if (iconName || isExplicitlyDisabledValue(rawIcon)) return iconName;
+    return 'timer-outline';
+  }
+
+  // The tile's classes (renderer.cpp): a link tile like a Folder, a preset
+  // tile with the Light tile's header (.switch-bar).
+  function applyTimerPreviewLayout(tileElem, seconds) {
+    if (!tileElem) return;
+    const preset = Number(seconds) > 0;
+    tileElem.classList.toggle('timer-link', !preset);
+    tileElem.classList.toggle('timer-preset', preset);
+    tileElem.classList.toggle('switch-bar', preset);
+  }
+
+  // The tile as the panel shows it without its timer running: the name
+  // ("Timer" without a title) under the circle, or beside it over the length
+  // with the bar saying Start.
+  function timerPreviewHtml(title, seconds, titleId) {
+    const name = String(title || '').trim() || timerPreviewText('defaultName', 'Timer');
+    const nameHtml = typeof tileTitleHtml === 'function' ? tileTitleHtml(name) : escapeHtml(name);
+    let html = '<div class="tile-title"' + (titleId ? ' id="' + escapeHtml(titleId) + '"' : '') + '>' + nameHtml + '</div>';
+    if (!(Number(seconds) > 0)) return html;
+    html += '<div class="tile-value tile-switch-state">' + escapeHtml(timerLengthText(seconds)) + '</div>';
+    return html + '<div class="tile-switch"><i class="mdi mdi-play"></i><span>' +
+      escapeHtml(timerPreviewText('start', 'Start')) + '</span></div>';
   }
   function isEditablePreview(kind) { return ['number', 'select', 'datetime'].includes(kind); }
   // The preview's value as HTML: a number's unit a step smaller after it

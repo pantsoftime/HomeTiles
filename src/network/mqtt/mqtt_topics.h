@@ -48,12 +48,27 @@ enum class TopicKey : uint8_t {
   ASSIST_AUDIO_STAT,
   // On-panel wake word detections (wake word profiles only publish).
   ASSIST_WAKE_STAT,
+  // Voice timer requests (touch presets, pause, +1 min) to the Bridge
+  // (voice_timer_contract.h).
+  ASSIST_TIMER_STAT,
+  // The status card's messages from Home Assistant and their dismissals
+  // (panel_message_contract.h).
+  MESSAGES_CMND,
+  MESSAGES_STAT,
   // Home Assistant's theme and rotation selects (capabilities
   // display_theme, display_rotation).
   DISPLAY_THEME_CMND,
   DISPLAY_THEME_STAT,
   DISPLAY_ROTATION_CMND,
   DISPLAY_ROTATION_STAT,
+  // The screensaver from Home Assistant (#176, capability
+  // screensaver_control): show it now or end it (back to Home); its state is
+  // the View state's mode. Its time and Back to Home's like sleep_mains.
+  SCREENSAVER_CMND,
+  SCREENSAVER_AFTER_CMND,
+  SCREENSAVER_AFTER_STAT,
+  HOME_AFTER_CMND,
+  HOME_AFTER_STAT,
   COUNT
 };
 

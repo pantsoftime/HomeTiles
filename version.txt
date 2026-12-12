@@ -26,4 +26,5 @@
 // v0.9.74 = .73 plus: a capture on a sleeping display wakes it behind a black cover for the listening dot, then it sleeps again.
 // v0.9.81 = upstream v0.9.8 + the patch digit ({0,9,81}).
 // v0.9.91 = upstream v0.9.9 + the patch digit ({0,9,91}); adds the camera indicator hold fix (pill stuck after 24.9 days of uptime).
-#define FW_VERSION "v0.9.91"
+// v0.9.101 = upstream v0.9.10 + the patch digit ({0,9,101}).
+#define FW_VERSION "v0.9.101"

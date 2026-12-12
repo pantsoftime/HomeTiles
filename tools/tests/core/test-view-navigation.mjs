@@ -85,6 +85,9 @@ std::vector<uint16_t> requests;
 lv_obj_t card, object;
 bool is_pin_popup_visible(){return pin_visible;}
 bool is_image_screensaver_visible(){return screensaver;}
+// The Bridge's level 9 (#176): the View select's "screensaver" target.
+bool bridge_view_screensaver=false;
+struct {bool supportsViewScreensaver()const{return bridge_view_screensaver;}} haBridgeConfig;
 bool lv_obj_has_flag(lv_obj_t* obj,int){return obj->hidden;}
 void lv_obj_remove_event_cb(lv_obj_t*,void(*)(lv_event_t*)){}
 void lv_obj_add_event_cb(lv_obj_t*,void(*)(lv_event_t*),int,void*){}
@@ -128,6 +131,7 @@ void hide_cover_popup(){card.hidden=true;}
 void hide_device_popup(){card.hidden=true;}
 void hide_calendar_popup(){card.hidden=true;}
 void hide_vacuum_popup(){card.hidden=true;}
+namespace timer_ui { void hide_popup(){} }
 void viewNavigationSource(lv_obj_t*);
 void viewNavigationPopupShown(lv_obj_t*,const char*);
 // The camera popup's full-screen request (#65): set just before the opening.
@@ -162,6 +166,7 @@ struct Preferences {
   void end(){}
 };
 ` + definition(navigation, 'struct Pending') + ' pending;\n' + definition(navigation, 'bool popupSupported(')
+  + definition(navigation, 'bool screensaverTarget(')
   + definition(navigation, 'String folderTarget(')
   + definition(navigation, 'String boundedLabel(')
   + definition(navigation, 'const char* catalogHomeName(')
@@ -249,7 +254,10 @@ int main(){
   assert(displayedView().current==String("tile:")+String(id));
   card.hidden=true;assert(displayedView().current=="folder:2");
   sleeping=true;assert(std::string(displayedView().mode)=="sleep");sleeping=false;
-  screensaver=true;assert(displayedView().current.empty());screensaver=false;
+  screensaver=true;assert(displayedView().current.empty());
+  // A Bridge that knows the target sees the screensaver as the current view.
+  bridge_view_screensaver=true;assert(displayedView().current=="screensaver"&&std::string(displayedView().mode)=="screensaver");
+  bridge_view_screensaver=false;screensaver=false;
   prepare(1,id,{1});servicePending(600);pin_visible=false;tileConfig.active=0;
   servicePending(700);assert(!pending.active&&opens==1);
   prepare(2,id,{0,2});servicePending(800);tileConfig.revision++;
@@ -373,9 +381,11 @@ assert.doesNotMatch(navigation, /i18n::strings\(configManager\.getConfig\(\)\.la
 assert.doesNotMatch(catalogSource, /option\["id"\] = "full:/);
 assert.match(definition(navigation, 'bool fullScreenSupported('), /tile\.type == TILE_CAMERA && popupSupported\(tile\)/);
 const handler = definition(navigation, 'bool viewNavigationHandleMessage(');
-assert.match(definition(navigation, 'void viewNavigationService('), /serviceHomeTitle\(\);\s*servicePending\(now\);\s*serviceCatalog\(now\);/);
-assert.match(handler, /if \(target\.camera && requested == "full:" \+ String\(target\.id\)\) \{\s*folder = target\.folder; tile_id = target\.id; full = true; found = true; break;/);
-assert.match(handler, /pending\.full = full;/);
+assert.match(definition(navigation, 'void viewNavigationService('), /serviceHomeTitle\(\);\s*servicePending\(now\);\s*serviceAutoClose\(now\);\s*serviceCatalog\(now\);/);
+assert.match(definition(navigation, 'bool openTarget('), /if \(target\.camera && requested == "full:" \+ String\(target\.id\)\) \{\s*folder = target\.folder; tile_id = target\.id; full = true; found = true; break;/);
+assert.match(definition(navigation, 'bool openTarget('), /pending\.full = full;/);
+// The Bridge's command and a rule of the panel open a view the same way.
+assert.match(handler, /openTarget\(doc\["target"\]\.as<const char\*>\(\)\);/);
 assert.match(definition(navigation, 'void publishState('), /if \(displayed\.full\) doc\["full"\] = true;/);
 // The popup: straight to the full screen without a popup stream, the popup's
 // stream where the full screen cannot start, nothing left over after a close.

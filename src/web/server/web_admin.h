@@ -88,6 +88,8 @@ public:
   void handleGestures();
   void handleSaveTheme();
   void handleLocalCamera();
+  void handleNotifications();
+  void handleNotificationAction();
   void handleGetScreensaverWallpaper();
   void handleGetSdImages();
   void handleCreateScreenshot();

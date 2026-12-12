@@ -11,14 +11,14 @@
 #if defined(DEVICE_GUITION_JC8012P4A1_V2) && \
     defined(HOMETILES_ISSUE38_BETA)
 #undef FW_VERSION
-#define FW_VERSION "v0.6.12b690"
+#define FW_VERSION "v0.6.12b811"
 #endif
 
 // Camera beta builds of every camera board (HOMETILES_LOCAL_CAMERA in
 // device_select.h) carry the beta number.
 #if defined(HOMETILES_CAMERA_BETA)
 #undef FW_VERSION
-#define FW_VERSION "v0.6.12b690"
+#define FW_VERSION "v0.6.12b811"
 #endif
 
 // Local test builds of the other profiles (for example Waveshare 4B and
@@ -26,17 +26,19 @@
 #if defined(HOMETILES_TEST_BETA) && !defined(HOMETILES_CAMERA_BETA) && \
     !defined(HOMETILES_ISSUE38_BETA)
 #undef FW_VERSION
-#define FW_VERSION "v0.6.12b690"
+#define FW_VERSION "v0.6.12b811"
 #endif
 
 #if defined(HOMETILES_TEST_BETA) && \
     (defined(DEVICE_GUITION_ESP32_4848S040) || \
      defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
+     defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V24) || \
+     defined(DEVICE_PANLEE_ZX3D95CE01S) || \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4) || \
      defined(DEVICE_WAVESHARE_S3_TOUCH_LCD_4B))
 // Keep the base below v0.7.0 so System Update offers the published OTA target.
 #undef FW_VERSION
-#define FW_VERSION "v0.6.12b690"
+#define FW_VERSION "v0.6.12b811"
 #endif
 
 // Every test build above (it carries a beta number) gets the developer

@@ -17,6 +17,7 @@
 #include "src/tiles/runtime/tile_renderer_shared.h"
 #include "src/ui/ui_manager.h"
 #include "src/tiles/config/grid_layout.h"
+#include "src/ui/tabs/tiles/home_bar.h"
 #include "src/ui/tabs/tiles/tab_tiles_unified.h"
 #include "src/core/firmware/firmware_version.h"
 #include "src/core/firmware/github_update.h"
@@ -306,6 +307,8 @@ void home_return_changed(int index, bool final) {
   const DeviceConfig& cfg = configManager.getConfig();
   const bool enabled = !sleep_index_is_never(index);
   configManager.saveHomeReturn(enabled, enabled ? sleep_seconds_from_index(index) : cfg.home_return_seconds);
+  // Home Assistant's "Back to Home after" select follows (#176).
+  mqttPublishDeviceSettings();
 }
 
 void saver_changed(int index, bool final) {
@@ -314,6 +317,8 @@ void saver_changed(int index, bool final) {
   const bool enabled = !sleep_index_is_never(index);
   configManager.saveScreensaverTimeout(
       enabled, enabled ? sleep_seconds_from_index(index) : cfg.auto_screensaver_seconds);
+  // Home Assistant's "Screensaver after" select follows (#176).
+  mqttPublishDeviceSettings();
 }
 
 void saver_brightness_changed(int percent, bool final) {
@@ -992,6 +997,8 @@ void wifi_connect_done() {
 }
 
 void close_settings() { uiManager.switchToTab(0); }
+
+const char* back_name() { return home_bar::place_name(tileConfig.getActiveFolderId()); }
 
 bool access_point_on() { return ap_mode_active; }
 

@@ -410,6 +410,35 @@ Arduino IDE:
 - Upload Speed: `921600`
 - USB Mode: `USB-OTG (TinyUSB)`
 
+## Guition JC1060P470C V3
+
+Used for:
+- `src/devices/guition_jc1060p470c_v3`
+- build profile `guition_jc1060p470c_v3`
+
+Important:
+- Use this profile for the JC1060P470C V3 with ESP32-P4 production silicon,
+  revisions v3.1-v3.99 (301-399). The pre-v3 V1/V2 images do not support this
+  silicon range.
+- The upstream V3 device definition confirms the 7-inch 1024x600 panel, GT911
+  touch, LCD reset GPIO 0, backlight GPIO 23, and touch I2C SDA 7 / SCL 8.
+  HomeTiles has its own V3 driver and vendor panel/touch copies, using the
+  established JD9165 timings and initialization. A contributor confirms
+  display and touch operation on V3 hardware.
+- V3 SD wiring is not described in the upstream definition. HomeTiles enables
+  SDMMC slot 0 using the JC1060P470C mapping (CLK 43, CMD 44, D0-D3 39-42,
+  LDO VO4, active-low power switch GPIO45); a contributor confirms microSD
+  operation on V3 hardware. Expansion GPIOs and audio are the V2's, taken
+  over for parity and not yet tested on a V3 unit. The V3
+  local-camera board driver has its own OV02C10 CSI/SCCB and shared PHY-supply
+  configuration; a contributor confirms camera operation.
+- ESP32-P4 with `16MB` flash. The profile uses the repository's `partitions.csv`
+  and two 6.5MB OTA slots.
+- A contributor confirms that the image boots and that display, touch, and
+  camera work on the target.
+- Hardware reference:
+  [Upstream V3 device definition](https://github.com/jtenniswood/espcontrol/tree/main/devices/guition-esp32-p4-jc1060p470-v3)
+
 ## Guition JC4880P443
 
 Used for:
@@ -464,6 +493,50 @@ The sketch console (`Serial`) runs on the USB-Serial/JTAG flashing port. The
 second USB-C connector does not enumerate a data device, so all diagnostics
 must be read from the flashing port.
 
+## Elecrow CrowPanel Advanced 10.1
+
+Used for:
+- `src/devices/elecrow_crowpanel_10_1` (its own driver, derived from the
+  Waveshare 7B driver)
+- build profile `elecrow_crowpanel_10_1`
+
+Important:
+- Community profile for the Elecrow CrowPanel Advanced 10.1-inch ESP32-P4 HMI
+  display (model DHE04310D, board V1.2), contributed in
+  [PR #143](https://github.com/GalusPeres/HomeTiles/pull/143); display, touch
+  and Wi-Fi reported working by the contributor, the rest needs validation.
+- ESP32-P4 below v3.0 with `16MB` flash and `32MB` PSRAM.
+- `1024x600` EK79007 MIPI-DSI panel, `6x4` grid like the Waveshare 7B, upright
+  layout supported. MIPI-DSI PHY power uses P4 LDO channel 3 at 2500 mV.
+- Backlight PWM on GPIO 31 (30 kHz, active high); LCD reset GPIO 41.
+- Touch is GT911 on I2C0 SDA 45 / SCL 46, reset 40, interrupt 42.
+- microSD is 1-bit SDMMC: CLK 43, CMD 44, D0 39.
+- ESP32-C6 over ESP-Hosted SDIO (board V1.1 and newer): CLK 18, CMD 19, D0-D3
+  17/16/15/14, reset GPIO32 (the tested panel's factory log; Elecrow lists
+  GPIO54 for V1.2). The board sets these pins in its own init.
+- Speaker: codec-less I2S amplifier on LRCLK 21, BCLK 22, DATA 23, enable
+  GPIO30 active low; volume in software. Microphone: PDM on CLK 24, DATA 26
+  (Elecrow BSP of IDF lesson 11).
+- Camera ("With 2MP Camera" variant): SC2336 on the CSI connector, 2 lanes,
+  SCCB on I2C1 SCL 13 / SDA 12 (Elecrow BSP of IDF lesson 13).
+- Local I/O: the UART1 header pins GPIO 47 and 48.
+- Use the repository's `partitions.csv`; HomeTiles needs two 6.5MB OTA slots.
+
+Arduino IDE:
+- Board: `ESP32P4 Dev Module`
+- USB CDC On Boot: `Disabled`
+- Chip Variant: `Before v3.00`
+- Core Debug Level: `None`
+- Flash Frequency: `80MHz`
+- Flash Mode: `QIO`
+- Flash Size: `16MB (128Mb)`
+- Partition Scheme: `Custom`
+- PSRAM: `Enabled`
+- Upload Speed: `921600`
+
+Flash and read the log through the UART0 USB-C port (CH341); the screen needs
+the second USB-C port for power as well.
+
 ## GUITION ESP32-4848S040
 
 Used for:
@@ -500,6 +573,59 @@ Arduino IDE:
 - Upload Speed: `921600`
 - USB Mode: `Hardware CDC and JTAG`
 
+## BIGTREETECH Panda Touch
+
+Used for:
+- `src/devices/btt_panda_touch`
+
+Important:
+- The board is a 5 inch 800 x 480 printer panel: ESP32-S3 with 16 MB flash
+  and 8 MB octal PSRAM, an RGB565 panel in DE mode and a GT900 touch
+  controller on I2C0. Grid and popup card follow the other 800 x 480 panel
+  (Waveshare Touch LCD 4.3).
+- The USB-C port goes to a CH340K bridge, so the serial log is on UART0
+  (TX 43 / RX 44). The native USB of the ESP32-S3 is wired to the USB-A host
+  port and stays unused by the firmware.
+- The panel needs no initialization sequence: only the reset on GPIO 46, the
+  data enable on GPIO 38 and the pixel clock on GPIO 5. The pixel clock is
+  14 MHz with an active-low polarity (23 MHz jitters under load, 20 MHz loses
+  the sync, 12 MHz falls below the panel's frame rate; BIGTREETECH's own
+  firmware runs 14.8 MHz).
+- The RGB bus carries B3..B7, G2..G7 and R3..R7 on sixteen lines
+  (17, 18, 48, 47, 39, 11, 12, 13, 14, 15, 16, 6, 7, 8, 9, 10).
+- The backlight is a plain LEDC PWM line on GPIO 21 at BIGTREETECH's 30 kHz.
+- GPIO 4 and GPIO 3 on the I2C expansion header P2 are offered as hardware
+  I/O (switches, 1-Wire temperature).
+- The touch controller is a GT900 (it reports "GOODIX_GT900_105") at I2C
+  address 0x5D: SDA 2, SCL 1, interrupt 40, reset 41. Its status register is
+  0x814E (bit 7 marks a new frame, the low nibble the point count, the frame
+  is acknowledged with a zero write) and the point block starts at 0x8150 with
+  X and Y, already in screen coordinates.
+- The stock Arduino SDK has no PSRAM XIP and a 32-byte cache line, so the
+  panel's DMA must not read the PSRAM framebuffer directly. The panel driver
+  serves the DMA from a bounce buffer in DRAM; the board driver keeps two
+  framebuffers in PSRAM (the UI is drawn into the one the panel does not
+  scan) and writes them back row by row with a cache sync.
+- There is no microSD slot; the runtime files live in LittleFS.
+- Use the repository's `partitions.csv`; HomeTiles needs two 6.5MB OTA slots.
+
+Arduino IDE:
+- Board: `ESP32S3 Dev Module`
+- USB CDC On Boot: `Disabled`
+- CPU Frequency: `240MHz (WiFi)`
+- Core Debug Level: `None`
+- USB DFU On Boot: `Disabled`
+- Erase All Flash Before Sketch Upload: `Disabled`
+- Flash Mode: `QIO 80MHz`
+- Flash Size: `16MB (128Mb)`
+- JTAG Adapter: `Disabled`
+- USB Firmware MSC On Boot: `Disabled`
+- Partition Scheme: `Custom` (the repository's `partitions.csv`)
+- PSRAM: `OPI PSRAM`
+- Upload Mode: `UART0 / Hardware CDC`
+- Upload Speed: `921600`
+- USB Mode: `Hardware CDC and JTAG`
+
 ## Golden Security GS-T3E v2
 
 Used for:
@@ -526,6 +652,58 @@ Important:
 Arduino IDE (the `sketch.yaml` profile):
 - Board: `ESP32S3 Dev Module`
 - USB CDC On Boot: `Disabled`
+- CPU Frequency: `240MHz (WiFi)`
+- Core Debug Level: `None`
+- Flash Mode: `QIO 80MHz`
+- Flash Size: `16MB (128Mb)`
+- Partition Scheme: `Custom`
+- PSRAM: `OPI PSRAM`
+- Upload Speed: `921600`
+- USB Mode: `Hardware CDC and JTAG`
+
+## Golden Security GS-T3E v2.4
+
+Used for:
+- `src/devices/golden_security_gs_t3e_v24` (its own driver, a copy of the
+  GS-T3E v2 driver)
+- build profile `golden_security_gs_t3e_v24`
+
+Important:
+- Community profile for PCB v2.4 (ZIGBEE_4CP_WNB_V2.4, 2024.09.09), contributed
+  in [PR #137](https://github.com/GalusPeres/HomeTiles/pull/137); hardware
+  validation by board owners is pending.
+- Display, touch, backlight and serial log are wired as on PCB v2.3 (above).
+- Relays (EU 3-gang): GPIO 45, GPIO 46 and GPIO 2 (ESPHome's v2.4 device page).
+- No USB socket: flash through the UART header J1 (TX 43 / RX 44) with IO0 held
+  low; later updates run over the air.
+- Sources and open points: [device README](src/devices/golden_security_gs_t3e_v24/README.md).
+
+Arduino IDE (the `sketch.yaml` profile): the same settings as the GS-T3E v2.
+
+
+## Panlee ZX3D95CE01S (V12)
+
+Used for:
+- `src/devices/panlee_zx3d95ce01s` (own driver, derived from the GS-T3E v2 one)
+- build profile `panlee_zx3d95ce01s`
+
+Important:
+- Confirmed on one revision V12 unit (display, touch, Wi-Fi, Home Assistant link). The UR and AR variants use different wiring.
+- WT32-S3-WROVER-N16R8 with `16MB` flash and `8MB` octal PSRAM.
+- The panel is a `480x480` GC9503V RGB display: 3-wire SPI init on CS 38,
+  SCK 45, MOSI 48 (SCK/MOSI are also RGB B0/B1), RGB bus DE 40, VSYNC 41,
+  HSYNC 42, PCLK 39, R(18,8,3,46,10), G(14,13,12,11,16,17), B(45,48,47,0,21),
+  Arduino_GFX GC9503V type1 init table, 12MHz.
+- Capacitive touch is FT6336 (0x38) on SDA 15 / SCL 6.
+- Backlight PWM is active-high on GPIO 5 (150Hz, rate unconfirmed).
+- No microSD interface is documented. Runtime files use LittleFS.
+- The serial log is on the native USB port (USB CDC On Boot enabled).
+- Use the repository's `partitions.csv`; HomeTiles needs two 6.5MB OTA slots.
+- Sources and open points: [device README](src/devices/panlee_zx3d95ce01s/README.md).
+
+Arduino IDE (the `sketch.yaml` profile):
+- Board: `ESP32S3 Dev Module`
+- USB CDC On Boot: `Enabled`
 - CPU Frequency: `240MHz (WiFi)`
 - Core Debug Level: `None`
 - Flash Mode: `QIO 80MHz`

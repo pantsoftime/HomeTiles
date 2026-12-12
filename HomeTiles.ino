@@ -45,6 +45,9 @@
 #include "src/web/setup/web_config.h"
 #include "src/web/server/web_admin.h"
 #include "src/ui/tabs/settings/tab_settings.h"
+#include "src/ui/status/head_stack.h"
+#include "src/ui/status/message_settings.h"
+#include "src/ui/timers/timer_ui.h"
 #include "src/ui/startup/boot_splash.h"
 #include "src/ui/tabs/tiles/tab_tiles_unified.h"
 #include "src/ui/screensaver/image_screensaver.h"
@@ -97,6 +100,7 @@ static uint32_t tab5_brightness_cap_wait_since = 0;
 // Keep the device/version splash readable even when the remaining boot is fast.
 static constexpr uint32_t kBootSplashMinVisibleMs = 2500;
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -155,6 +159,7 @@ static void log_memory_status(const char* tag) {
 }
 
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -433,7 +438,9 @@ static GithubUpdate::CheckResult perform_fw_check() {
 #if defined(DEVICE_ESP32_S3_RGB_480)
   const bool s3_rgb_network_active = networkTransport.isConnected();
 #endif
-#if defined(DEVICE_GUITION_ESP32_4848S040) || defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2)
+#if defined(DEVICE_GUITION_ESP32_4848S040) || \
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
+    defined(DEVICE_PANLEE_ZX3D95CE01S)
   if (s3_rgb_network_active) {
     // Reduce continuous RGB scanout bandwidth before TLS/WiFi starts using
     // memory bandwidth. The device guard applies the PCLK change at VSYNC.
@@ -441,7 +448,9 @@ static GithubUpdate::CheckResult perform_fw_check() {
   }
 #endif
   GithubUpdate::CheckResult res = GithubUpdate::checkLatest();
-#if defined(DEVICE_GUITION_ESP32_4848S040) || defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2)
+#if defined(DEVICE_GUITION_ESP32_4848S040) || \
+    defined(DEVICE_GOLDEN_SECURITY_GS_T3E_V2) || \
+    defined(DEVICE_PANLEE_ZX3D95CE01S)
   if (s3_rgb_network_active) {
     // Restore normal scanout speed and finish with one canonical FB0 restart.
     Device::displayUpdateCheckGuardEnd();
@@ -777,6 +786,16 @@ static void mqtt_worker_task(void* param) {
 
 void setup() {
   g_lvgl_tick_last_ms = millis();
+#if !ARDUINO_USB_CDC_ON_BOOT
+  // Without a TX buffer a log line waits in the caller until it fits the
+  // UART's 128-byte FIFO, at 115200 baud about 1 ms per 11 characters (S3
+  // b712: the page turn's memory line held the turn for 10 ms; the 4B's
+  // b793 log: 10.3 ms per page turn). With a buffer the lines of one page
+  // turn or popup are copied and sent by the driver. Every board whose log is
+  // a UART (every one but the Tab5's USB CDC), not only the S3 (user
+  // 2026-12-10: the improvements belong on every device).
+  Serial.setTxBufferSize(4096);
+#endif
   Serial.begin(115200);
   delay(2000);
   Serial.println("\n\n=== HOMETILES STARTUP ===");
@@ -852,6 +871,7 @@ void setup() {
   log_memory_status("after-display");
   Serial.flush();
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -921,6 +941,7 @@ void setup() {
   // Large DSI/DPI panels expose the live framebuffer, so initial strip flushes
   // can appear as a stepped flash. Render the splash with the panel dark first.
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -934,6 +955,7 @@ void setup() {
   // Otherwise that frame can show distorted intermediate geometry until redraw.
   lv_obj_update_layout(lv_screen_active());
 #if !defined(DEVICE_WAVESHARE_TOUCH_LCD_X) && \
+    !defined(DEVICE_ELECROW_CROWPANEL_10_1) && \
     !defined(DEVICE_M5STACKS_TAB5) && \
     !defined(DEVICE_GUITION_JC8012P4A1_FAMILY) && \
     !defined(DEVICE_ESP32_S3_RGB_480)
@@ -957,6 +979,7 @@ void setup() {
   BoardHAL::displayWaitDisplay();
 #endif
 #if defined(DEVICE_WAVESHARE_TOUCH_LCD_X) || \
+    defined(DEVICE_ELECROW_CROWPANEL_10_1) || \
     defined(DEVICE_M5STACKS_TAB5) || \
     defined(DEVICE_GUITION_JC8012P4A1_FAMILY) || \
     defined(DEVICE_ESP32_S3_RGB_480)
@@ -1130,6 +1153,8 @@ void setup() {
   // Speaker playback (exact speaker profiles); the codec probe also needs
   // the touch-owned I2C bus.
   speaker::begin();
+  // The Notifications page's settings; the Bridge gets them on its connect.
+  message_settings::begin();
   Serial.flush();
 
   if (has_config) {
@@ -1434,6 +1459,16 @@ void loop() {
       command_channel::service();
       // Drops the camera pictures while the display sleeps.
       camera_picture::service();
+      // A finished voice timer wakes the display for its alert card.
+      if (timer_ui::serviceSleep()) {
+        was_asleep = false;
+        return;
+      }
+      // A new message plays its sound and, when set so, wakes the display.
+      if (message_settings::serviceSleep()) {
+        was_asleep = false;
+        return;
+      }
       loop_stall::enter(loop_stall::Step::SleepTiles);
       // Keep live tile state current during sleep. The paused refresh timer
       // prevents drawing to the sleeping display, so wake needs no catch-up.
@@ -1613,6 +1648,9 @@ void loop() {
     viewNavigationService();
     local_camera::service();
     speaker::service();
+    timer_ui::service();
+    head_stack::service();
+    message_settings::service();
     command_channel::service();
     camera_picture::service();
     loop_stall::enter(loop_stall::Step::MqttInbound);

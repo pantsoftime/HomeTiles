@@ -5,6 +5,7 @@
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/icons/mdi_icons.h"
 #include "src/tiles/runtime/tile_icon_disc.h"
+#include "src/network/bridge/bridge_images.h"
 #include "src/types/media/cover_geometry.h"
 #include "src/types/media/tile_layout.h"
 
@@ -73,6 +74,7 @@ void append_media_scripts(String& html) {
   append_i18n("idle", tr.media_state_idle);
   append_i18n("standby", tr.media_state_standby);
   append_i18n("off", tr.media_state_off);
+  append_i18n("on", tr.light_on);
   append_i18n("noPlayback", tr.media_no_playback);
   append_i18n("unavailable", i18n::entity_state_label(language, "unavailable"));
   append_i18n("unknown", i18n::entity_state_label(language, "unknown"));
@@ -85,11 +87,11 @@ void append_media_scripts(String& html) {
   snprintf(text, sizeof(text),
            "    cellW: %d, cellH: %d, gap: %d, padH: %d, padV: %d, button: %d, buttonSide: %d,\n"
            "    buttonBottom: %d, coverLeft: %d, coverRadius: %d, maxCover: %d,\n",
-           GRID_CELL_W, GRID_CELL_H, GRID_GAP, static_cast<int>(tile_layout::scale_480(20)),
-           static_cast<int>(tile_layout::scale_480(24)), static_cast<int>(media_tile::kControlButtonSize),
+           GRID_CELL_W, GRID_CELL_H, GRID_GAP, static_cast<int>(media_tile::kPadH),
+           static_cast<int>(media_tile::kPadV), static_cast<int>(media_tile::kControlButtonSize),
            static_cast<int>(media_tile::kControlSideOffset), static_cast<int>(media_tile::kControlBottomOffset),
            static_cast<int>(media_tile::kCoverLeft), static_cast<int>(media_tile::kCoverRadius),
-           media_layout::cover_side(1 << 20, 1 << 20, 0, 0));
+           media_layout::cover_side(1 << 20, 1 << 20, 0, 0, bridge_images::coverEdge()));
   html += text;
   snprintf(text, sizeof(text),
            "    coverTop: %d, coverTopSmall: %d, textLeft: %d, textAfterCover: %d, textRight: %d,\n"

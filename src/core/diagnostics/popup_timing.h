@@ -11,7 +11,9 @@
 #include <lvgl.h>
 #include <lvgl_private.h>
 #include <stdlib.h>
+#include "src/fonts/glyph_cache.h"
 #include "src/ui/popups/popup_shell.h"
+#include "src/ui/shared/card_cover.h"
 
 // Diagnostic builds only: one current touch, no history, buffers or timers.
 // Report after the first refresh following a click, outside the measured work.
@@ -29,12 +31,31 @@ struct Sample {
 };
 inline Sample sample;
 
+// The glyph cache over one measured frame (S3 b711: a Weather day column of
+// eleven labels took 13 ms, 3 ms on the V2 with more pixels): drawn from the
+// cache, unpacked anew, and how often the full cache started over.
+inline glyph_cache_stats_t glyphs_at_start = {};
+inline const char* glyphs_text() {
+  static char text[176];
+  const glyph_cache_stats_t now = glyph_cache_stats();
+  snprintf(text, sizeof(text), " glyph_hits=%lu glyph_unpacked=%lu glyph_clears=%lu glyphs_kept=%lu glyph_kb=%lu clears_since_boot=%lu%s dsc_hits=%lu dsc_lookups=%lu dsc_lookup_us=%lu",
+           static_cast<unsigned long>(now.hits - glyphs_at_start.hits),
+           static_cast<unsigned long>(now.misses - glyphs_at_start.misses),
+           static_cast<unsigned long>(now.clears - glyphs_at_start.clears),
+           static_cast<unsigned long>(now.glyphs), static_cast<unsigned long>(now.bytes / 1024),
+           static_cast<unsigned long>(now.clears), now.off ? " off" : "",
+           static_cast<unsigned long>(now.dsc_hits - glyphs_at_start.dsc_hits),
+           static_cast<unsigned long>(now.dsc_misses - glyphs_at_start.dsc_misses),
+           static_cast<unsigned long>(now.dsc_miss_us - glyphs_at_start.dsc_miss_us));
+  return text;
+}
+
 // Where an opening's first frame spends its drawing time: the screen under
 // the popup, its overlay, the overlay's children (frame, body, header) and
 // every block of the body. LVGL draws one object after the other here
 // (LV_OS_NONE, one software draw unit), so a block's time runs from its
 // DRAW_MAIN_BEGIN to the next marked object's or to its band's flush.
-constexpr int kMaxSegments = 64;
+constexpr int kMaxSegments = 96;
 struct Segment {
   lv_obj_t* obj;
   char kind;  // 'u' under the popup, 'v' overlay, 'o' overlay child, 'B' body, 'b' body child, 'd' drawn on closing
@@ -68,13 +89,39 @@ inline void add_mark(lv_obj_t* obj, char kind) {
                       reinterpret_cast<void*>(static_cast<intptr_t>(segment_count)));
   ++segment_count;
 }
+inline uint32_t descendants(lv_obj_t* obj) {
+  uint32_t count = 0;
+  for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i) {
+    count += 1 + descendants(lv_obj_get_child(obj, static_cast<int32_t>(i)));
+  }
+  return count;
+}
+// A card on the top layer (the status card, the pages' overview; S3 b708:
+// 92 and 110 ms for a frame smaller than a popup's, with no split): what is
+// drawn before it, the card, its children and their children.
+inline void mark_card(lv_obj_t* card) {
+  segments[segment_count++] = {nullptr, 'u', 0};
+  add_mark(card, 'v');
+  for (uint32_t i = 0; i < lv_obj_get_child_count(card); ++i) {
+    lv_obj_t* child = lv_obj_get_child(card, static_cast<int32_t>(i));
+    if (lv_obj_is_hidden(child)) continue;
+    add_mark(child, 'o');
+    for (uint32_t k = 0; k < lv_obj_get_child_count(child); ++k) {
+      lv_obj_t* inner = lv_obj_get_child(child, static_cast<int32_t>(k));
+      if (!lv_obj_is_hidden(inner)) add_mark(inner, 'b');
+    }
+  }
+}
 inline void mark_popup() {
   segment_count = unmarked = 0;
   open_segment = -1;
   closing_marks = false;
   lv_obj_t* body = popup_shell_body();
   lv_obj_t* overlay = body ? lv_obj_get_parent(body) : nullptr;
-  if (!overlay) return;
+  if (!overlay) {
+    if (lv_obj_t* card = card_cover::shown_card()) mark_card(card);
+    return;
+  }
   segments[segment_count++] = {nullptr, 'u', 0};
   add_mark(overlay, 'v');
   for (uint32_t i = 0; i < lv_obj_get_child_count(overlay); ++i) {
@@ -82,7 +129,15 @@ inline void mark_popup() {
     add_mark(child, child == body ? 'B' : 'o');
   }
   for (uint32_t i = 0; i < lv_obj_get_child_count(body); ++i) {
-    add_mark(lv_obj_get_child(body, static_cast<int32_t>(i)), 'b');
+    lv_obj_t* block = lv_obj_get_child(body, static_cast<int32_t>(i));
+    add_mark(block, 'b');
+    // A big block is split once more (S3 b708: the Weather popup's card,
+    // 101 objects, took 110 ms of a 212 ms frame as one number).
+    if (lv_obj_is_hidden(block) || descendants(block) < 30) continue;
+    for (uint32_t k = 0; k < lv_obj_get_child_count(block); ++k) {
+      lv_obj_t* part = lv_obj_get_child(block, static_cast<int32_t>(k));
+      if (!lv_obj_is_hidden(part)) add_mark(part, 'c');
+    }
   }
 }
 // Closing (user 2026-10-31: closing a popup over the screensaver redrew
@@ -115,13 +170,6 @@ inline void unmark_popup() {
   open_segment = -1;
   closing_marks = false;
 }
-inline uint32_t descendants(lv_obj_t* obj) {
-  uint32_t count = 0;
-  for (uint32_t i = 0; i < lv_obj_get_child_count(obj); ++i) {
-    count += 1 + descendants(lv_obj_get_child(obj, static_cast<int32_t>(i)));
-  }
-  return count;
-}
 // One line: each part's time in ms (blocks under 0.5 ms left out), its size
 // and how many objects it holds.
 inline void report_segments() {
@@ -132,14 +180,19 @@ inline void report_segments() {
   size_t used = snprintf(line, kLineBytes, closing_marks ? "[CloseDraw] before=%lu.%lu" : "[PopupDraw] under=%lu.%lu",
                          static_cast<unsigned long>(segments[0].us / 1000),
                          static_cast<unsigned long>(segments[0].us / 100 % 10));
-  int overlay_child = 0, body_child = 0;
+  int overlay_child = 0, body_child = 0, block = 0, part = 0;
   for (int i = 1; i < segment_count && used < kLineBytes; ++i) {
     const Segment& s = segments[i];
     char name[12];
-    if (s.kind == 'v') snprintf(name, sizeof(name), "overlay");
+    if (s.kind == 'v') snprintf(name, sizeof(name), popup_shell_body() ? "overlay" : "card");
     else if (s.kind == 'B') snprintf(name, sizeof(name), "body");
     else if (s.kind == 'o') snprintf(name, sizeof(name), "o%d", overlay_child++);
-    else snprintf(name, sizeof(name), "b%d", body_child++);
+    else if (s.kind == 'c') snprintf(name, sizeof(name), "b%d.%d", block, part++);
+    else {
+      block = body_child;
+      part = 0;
+      snprintf(name, sizeof(name), "b%d", body_child++);
+    }
     if (s.us < 500) continue;
     if (s.kind == 'd') {
       // Drawn on closing: where it lies tells which tile it is.
@@ -256,12 +309,73 @@ inline void scroll_display_event(lv_event_code_t code, lv_event_t* event, uint32
   }
 }
 
+// A swipe that turned the page (user 2026-12-09: swiping must get faster on
+// the P4 and the S3; the log had the switch's steps but no frame): from the
+// finger coming down to the swipe being recognised, the switch itself, the
+// wait for the frame and the first frame that draws.
+struct SwipeSample {
+  uint32_t pressed = 0, recognised = 0, switched = 0;
+  uint32_t frame_started = 0, flush_started = 0, flush_us = 0, flushes = 0, pixels = 0;
+  bool armed = false, in_frame = false;
+};
+inline SwipeSample swipe;
+inline void swipe_recognised() {
+  swipe = {};
+  swipe.armed = true;
+  swipe.recognised = micros();
+  swipe.pressed = sample.active ? sample.pressed : swipe.recognised;
+}
+inline void swipe_switched() {
+  if (swipe.armed) swipe.switched = micros();
+}
+inline void swipe_display_event(lv_event_code_t code, lv_event_t* event, uint32_t now) {
+  if (!swipe.armed || !swipe.switched) return;
+  if (code == LV_EVENT_REFR_START) {
+    glyphs_at_start = glyph_cache_stats();
+    swipe.frame_started = now;
+    swipe.flush_us = swipe.flushes = swipe.pixels = 0;
+    swipe.in_frame = true;
+  } else if (!swipe.in_frame) {
+    return;
+  } else if (code == LV_EVENT_FLUSH_START) {
+    swipe.flush_started = now;
+    ++swipe.flushes;
+    const auto* area = static_cast<const lv_area_t*>(lv_event_get_param(event));
+    if (area) swipe.pixels += lv_area_get_size(area);
+  } else if (code == LV_EVENT_FLUSH_FINISH) {
+    swipe.flush_us += now - swipe.flush_started;
+  } else if (code == LV_EVENT_REFR_READY) {
+    swipe.in_frame = false;
+    if (!swipe.flushes) return;
+    swipe.armed = false;
+    Serial.printf("[SwipePerf] press_to_swipe_us=%lu switch_us=%lu wait_us=%lu frame_us=%lu flush_us=%lu flushes=%lu "
+                  "pixels=%lu total_us=%lu%s\n",
+                  static_cast<unsigned long>(swipe.recognised - swipe.pressed),
+                  static_cast<unsigned long>(swipe.switched - swipe.recognised),
+                  static_cast<unsigned long>(swipe.frame_started - swipe.switched),
+                  static_cast<unsigned long>(now - swipe.frame_started), static_cast<unsigned long>(swipe.flush_us),
+                  static_cast<unsigned long>(swipe.flushes), static_cast<unsigned long>(swipe.pixels),
+                  static_cast<unsigned long>(now - swipe.pressed), glyphs_text());
+  }
+}
+
+// When each band of the measured frame went to the panel, since the frame's
+// start: the head strip of an opening popup stood alone for some 40 ms before
+// the rest followed (V2 video 2026-12-09).
+inline uint16_t band_at_tenths[40];
+inline int16_t band_y[40];
+inline int16_t band_x[40];
+// Frame start to LVGL's first drawing: layouts and the display's handlers.
+inline uint32_t render_started_us = 0;
+
 inline void display_event(lv_event_t* event) {
   const auto code = lv_event_get_code(event);
   const uint32_t now = micros();
   scroll_display_event(code, event, now);
+  swipe_display_event(code, event, now);
   if (!sample.active) return;
   if (code == LV_EVENT_REFR_START) {
+    glyphs_at_start = glyph_cache_stats();
     sample.frame_started = now;
     sample.flush_us = sample.flushes = sample.pixels = 0;
     sample.in_frame = true;
@@ -272,6 +386,7 @@ inline void display_event(lv_event_t* event) {
         mark_popup();
     }
   } else if (sample.in_frame && code == LV_EVENT_RENDER_START) {
+    render_started_us = now - sample.frame_started;
     if (segment_count) open_segment_at(0, now);
   } else if (sample.in_frame && code == LV_EVENT_FLUSH_START) {
     if (segment_count) close_segment(now);
@@ -279,6 +394,12 @@ inline void display_event(lv_event_t* event) {
     ++sample.flushes;
     const auto* area = static_cast<const lv_area_t*>(lv_event_get_param(event));
     if (area) sample.pixels += lv_area_get_size(area);
+    if (sample.flushes <= 40) {
+      const uint32_t tenths = (now - sample.frame_started) / 100;
+      band_at_tenths[sample.flushes - 1] = tenths > 65535 ? 65535 : static_cast<uint16_t>(tenths);
+      band_y[sample.flushes - 1] = area ? static_cast<int16_t>(area->y1) : -1;
+      band_x[sample.flushes - 1] = area ? static_cast<int16_t>(area->x1) : -1;
+    }
   } else if (sample.in_frame && code == LV_EVENT_FLUSH_FINISH) {
     sample.flush_us += now - sample.flush_started;
     if (segment_count) open_segment_at(0, now);
@@ -305,7 +426,7 @@ inline void display_event(lv_event_t* event) {
     Serial.printf(
         "[PopupPerf] source=%ldx%ld hold_us=%lu release_to_click_us=%lu "
         "click_to_frame_us=%lu frame_us=%lu flush_us=%lu flushes=%lu pixels=%lu "
-        "press_frames=%lu press_frame_us=%lu press_flush_us=%lu press_max_frame_us=%lu press_layout=%u\n",
+        "press_frames=%lu press_frame_us=%lu press_flush_us=%lu press_max_frame_us=%lu press_layout=%u%s\n",
         static_cast<long>(sample.width), static_cast<long>(sample.height),
         static_cast<unsigned long>((sample.released ? sample.released : sample.clicked) - sample.pressed),
         static_cast<unsigned long>(sample.released ? sample.clicked - sample.released : 0),
@@ -315,7 +436,17 @@ inline void display_event(lv_event_t* event) {
         static_cast<unsigned long>(sample.press_frames),
         static_cast<unsigned long>(sample.press_frame_us),
         static_cast<unsigned long>(sample.press_flush_us),
-        static_cast<unsigned long>(sample.press_frame_max_us), sample.press_layout ? 1u : 0u);
+        static_cast<unsigned long>(sample.press_frame_max_us), sample.press_layout ? 1u : 0u, glyphs_text());
+    if (sample.flushes > 8) {
+      char line[420];
+      int used = snprintf(line, sizeof(line), "[PopupBands] render start %lu us, flush start ms@x,y:",
+                          static_cast<unsigned long>(render_started_us));
+      for (uint32_t i = 0; i < sample.flushes && i < 40 && used < static_cast<int>(sizeof(line)) - 20; ++i) {
+        used += snprintf(line + used, sizeof(line) - used, " %u.%u@%d,%d", band_at_tenths[i] / 10,
+                         band_at_tenths[i] % 10, band_x[i], band_y[i]);
+      }
+      Serial.printf("%s\n", line);
+    }
     if (segment_count) {
       report_segments();
       unmark_popup();

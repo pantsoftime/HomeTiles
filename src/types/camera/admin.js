@@ -161,20 +161,18 @@
   }
 
   // The head over the picture (camera_picture_layout::head): the circle in
-  // the corner, the title on a pill mirrored into the other corner, or one
-  // shared pill when less than a grid gap would stay free between them or the
-  // title does not fit its pill.
-  function cameraPictureHead(cardW, inset, disc, shrink, pad, gap, text) {
+  // the corner, behind it one pill in the card color from the circle's left
+  // edge (its rounding under the circle) to the title's end; the title two insets after the circle box like
+  // every tile's. A title that does not fit takes the pill up to the head's
+  // right inset ("cut").
+  function cameraPictureHead(cardW, inset, disc, shrink, pad, text) {
     text = Math.max(0, text);
-    const boxW = text + 2 * (pad + shrink);
-    const pillX = cardW - inset - boxW;
-    const circleRight = inset + disc - shrink;
-    if (pillX + shrink - circleRight >= gap) {
-      return {shared: false, pillX, pillW: boxW, textX: pillX + shrink + pad, textW: text};
-    }
-    const textX = inset + disc;
-    return {shared: true, pillX: inset, pillW: cardW - 2 * inset, textX,
-            textW: Math.max(0, cardW - inset - shrink - pad - textX)};
+    const pillX = inset;
+    const textX = inset + disc + 2 * inset;
+    const end = textX + text + pad + shrink;
+    const maxEnd = cardW - inset;
+    if (end <= maxEnd) return {cut: false, pillX, pillW: end - pillX, textX, textW: text};
+    return {cut: true, pillX, pillW: maxEnd - pillX, textX, textW: Math.max(0, maxEnd - shrink - pad - textX)};
   }
 
   let cameraMeasureContext = null;
@@ -226,9 +224,11 @@
     if (!tileElem) return;
     const on = !!options?.picture && !halfHeight;
     tileElem.classList.toggle('camera-picture', on);
-    tileElem.classList.remove('camera-head-shared');
+    tileElem.classList.remove('camera-head-cut');
     if (!on) return;
     tileElem.style.setProperty('--camera-head-opa', String((100 - cameraTransparency(options.transparency)) / 100));
+    // The pill behind the circle in the card's color (cameraHeadBackground).
+    tileElem.style.setProperty('--camera-head-card', cameraHeadBackground(cameraHeadSurface(options, halfHeight)));
     const title = tileElem.querySelector(':scope > .tile-title');
     if (!title || typeof getComputedStyle !== 'function') return;
     // One line, like the panel (hometiles_title single_line).
@@ -240,9 +240,9 @@
     const scale = parseFloat(getComputedStyle(tileElem).getPropertyValue('--radius-preview-scale')) || 0;
     const cardW = cameraExtent(Number(place?.col) || 0, Math.max(1, Number(place?.span_w) || 1),
                                layout.cellW, layout.gap);
-    const head = cameraPictureHead(cardW, layout.inset, layout.disc, layout.shrink, layout.pad, layout.gap,
+    const head = cameraPictureHead(cardW, layout.inset, layout.disc, layout.shrink, layout.pad,
                                    cameraTitleMetric(layout, text, title, scale));
-    tileElem.classList.toggle('camera-head-shared', head.shared);
+    tileElem.classList.toggle('camera-head-cut', head.cut);
   }
 
   // ---- The entries of a Camera tile (types/camera/camera_entries.h) ----
@@ -331,9 +331,10 @@
   function cameraParseRecord(record) {
     const rows = [];
     for (const line of String(record || '').split('\n')) {
-      const [kind, value, title, icon, name, context] = line.split('\t');
+      const [kind, value, title, icon, name, context, action, actionTitle, actionIcon] = line.split('\t');
       if (!cameraEntryEntity(kind, value)) continue;
-      const row = { kind, value, title: title || '', icon: icon || '', name: name || '', line: context || '' };
+      const row = { kind, value, title: title || '', icon: icon || '', name: name || '', line: context || '',
+        action: action || '', action_title: action ? actionTitle || '' : '', action_icon: action ? actionIcon || '' : '' };
       if (kind === 'c') {
         const place = cameraCoordinates(value);
         row.lat = String(place.lat);
@@ -355,9 +356,55 @@
     }).slice(0, CAMERA_MAX_ENTRIES);
   }
 
+  // camera_entries::normalize: the button (#178) only when set, then its
+  // title and icon only when given.
   function cameraRecordOf(rows) {
-    return cameraValidRows(rows).map(row => [row.kind, row.value, cameraEntryField(row.title, 64), cameraEntryField(row.icon, 48),
-      cameraEntryField(row.name, 64), cameraEntryField(row.line, 64)].join('\t')).join('\n');
+    return cameraValidRows(rows).map(row => {
+      const fields = [row.kind, row.value, cameraEntryField(row.title, 64), cameraEntryField(row.icon, 48),
+        cameraEntryField(row.name, 64), cameraEntryField(row.line, 64)];
+      const action = cameraEntryField(row.action, 128);
+      if (action) {
+        fields.push(action);
+        const title = cameraEntryField(row.action_title, 64);
+        const icon = cameraEntryField(row.action_icon, 48);
+        if (title || icon) fields.push(title);
+        if (icon) fields.push(icon);
+      }
+      return fields.join('\t');
+    }).join('\n');
+  }
+
+  // The button target as its picker knows it: its name and icon from Home
+  // Assistant.
+  function cameraActionEntry(tab, row) {
+    if (!row.action || typeof entityPickerEntryFor !== 'function') return null;
+    const input = document.getElementById(tab + '_camera_entry_action') || { dataset: { entityPicker: 'scenes' } };
+    return entityPickerEntryFor(input, row.action);
+  }
+
+  // The button's icon without an own one: its target's, else one by its kind
+  // (camera_popup.cpp action_icon).
+  function cameraActionAutoIcon(tab, row) {
+    const target = String(row.action || '');
+    const known = normalizeMdiIconName(cameraActionEntry(tab, row)?.icon || '');
+    if (known) return known;
+    if (target.startsWith('scene.')) return 'palette';
+    if (target.startsWith('script.')) return 'script-text-outline';
+    return 'gesture-tap-button';
+  }
+
+  function cameraActionIcon(tab, row) {
+    return normalizeMdiIconName(row.action_icon) || cameraActionAutoIcon(tab, row);
+  }
+
+  // "Auto" for the button's title (user 2026-12-11): the title is the
+  // target's name. Stored as that name; an empty title keeps the button round.
+  function cameraActionName(tab, row) {
+    return String(cameraActionEntry(tab, row)?.name || '');
+  }
+
+  function cameraActionAuto(tab, row) {
+    return !!row.action_title && row.action_title === cameraActionName(tab, row);
   }
 
   function cameraRowTitle(row) {
@@ -435,7 +482,24 @@
       '_icon_button">' + escapeHtml(cameraText('icon')) + '</label><input type="hidden" id="' + id + '_icon" value="' + escapeHtml(row.icon) +
       '"><button type="button" class="tile-icon-picker' + (none ? ' none' : '') + '" id="' + id + '_icon_button" data-icon-input="' + id +
       '_icon" data-icon-entry="1" data-icon-auto="' + escapeHtml(cameraRowAutoIcon(row)) + '" aria-haspopup="listbox"><i class="mdi mdi-' +
-      escapeHtml(cameraRowIcon(row)) + '"></i></button></div></div></div>';
+      escapeHtml(cameraRowIcon(row)) + '"></i></button></div></div>' +
+      // The button the popup shows for this entry (#178): what a Button tile
+      // takes, a scene, script or button; empty for none.
+      '<div class="camera-entry-action"><label for="' + id + '_action_picker">' + escapeHtml(cameraText('action')) +
+      '</label><input type="hidden" id="' + id + '_action" data-entity-picker="scenes" data-entity-empty="' +
+      escapeHtml(cameraText('actionNone')) + '" value="' + escapeHtml(row.action || '') + '"></div>' +
+      // Its own title (a pill with the title; empty: a round icon) and icon.
+      (row.action ? '<div class="tile-head-row camera-entry-action-head"><div><div class="tile-title-label"><label for="' + id +
+        '_action_title">' + escapeHtml(cameraText('title')) + '</label><button type="button" class="tile-title-auto' +
+        (cameraActionAuto(tab, row) ? ' on' : '') + '" data-camera-action-auto aria-pressed="' + (cameraActionAuto(tab, row) ? 'true' : 'false') +
+        '">' + escapeHtml(cameraText('auto')) + '</button></div><input type="text" id="' + id +
+        '_action_title" data-camera-action-title maxlength="64" value="' + escapeHtml(row.action_title || '') +
+        '"></div><div><label for="' + id + '_action_icon_button">' + escapeHtml(cameraText('icon')) +
+        '</label><input type="hidden" id="' + id + '_action_icon" value="' + escapeHtml(row.action_icon || '') +
+        '"><button type="button" class="tile-icon-picker" id="' + id + '_action_icon_button" data-icon-input="' + id +
+        '_action_icon" data-icon-entry="1" data-icon-auto="' + escapeHtml(cameraActionAutoIcon(tab, row)) +
+        '" aria-haspopup="listbox"><i class="mdi mdi-' + escapeHtml(cameraActionIcon(tab, row)) + '"></i></button></div></div>' : '') +
+      '</div>';
   }
 
   function cameraEntryPlaceholder(editor) {
@@ -687,6 +751,14 @@
       cameraEntriesChanged(tab);
       return;
     }
+    if (target.closest('[data-camera-action-auto]') && row) {
+      row.action_title = cameraActionAuto(tab, row) ? '' : cameraActionName(tab, row);
+      const title = document.getElementById(tab + '_camera_entry_action_title');
+      if (title) title.value = row.action_title;
+      cameraShowActionAuto(tab, row);
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (target.closest('[data-camera-auto]') && row) {
       row.title = row.title ? '' : cameraRowTitle(row);
       const title = document.getElementById(tab + '_camera_entry_title');
@@ -711,6 +783,19 @@
     const editor = cameraEditor(tab);
     const row = editor.rows[editor.source][editor.open];
     if (!row) return;
+    if (target.matches('[data-camera-action-title]')) {
+      row.action_title = target.value;
+      cameraShowActionAuto(tab, row);
+      cameraEntriesChanged(tab);
+      return;
+    }
+    if (target.id === tab + '_camera_entry_action_icon') {
+      row.action_icon = target.value;
+      const button = document.getElementById(tab + '_camera_entry_action_icon_button');
+      if (button) button.innerHTML = '<i class="mdi mdi-' + escapeHtml(cameraActionIcon(tab, row)) + '"></i>';
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (target.matches('[data-camera-title]')) {
       row.title = target.value === row.name ? '' : target.value;
     } else if (target.matches('[data-camera-coordinate]')) {
@@ -746,10 +831,38 @@
     cameraEntriesChanged(tab);
   });
 
-  // The entity picker of the open entry.
+  // The "Auto" of the button's title, lit while the title is the target's name.
+  function cameraShowActionAuto(tab, row) {
+    const auto = document.querySelector('#' + tab + '_camera_list [data-camera-action-auto]');
+    const on = cameraActionAuto(tab, row);
+    auto?.classList.toggle('on', on);
+    auto?.setAttribute('aria-pressed', on ? 'true' : 'false');
+  }
+
+  // The entity pickers of the open entry: its source and its button.
   document.addEventListener('change', event => {
     const target = event.target;
     const tab = cameraTabOf(target);
+    if (tab && target.id === tab + '_camera_entry_action') {
+      const editor = cameraEditor(tab);
+      const row = editor.rows[editor.source][editor.open];
+      if (!row) return;
+      const before = row.action;
+      // A title on "Auto" follows the new target's name.
+      const auto = cameraActionAuto(tab, { action: before, action_title: row.action_title });
+      row.action = target.value || '';
+      if (!row.action) {
+        row.action_title = '';
+        row.action_icon = '';
+      } else if (auto) {
+        row.action_title = cameraActionName(tab, row);
+      }
+      if (row.action && before && row.action !== before) renderCameraEntries(tab);
+      // Title and icon show with a button only.
+      if (!before !== !row.action) renderCameraEntries(tab);
+      cameraEntriesChanged(tab);
+      return;
+    }
     if (!tab || target.id !== tab + '_camera_entry_value') return;
     const editor = cameraEditor(tab);
     const row = editor.rows[editor.source][editor.open];

@@ -266,6 +266,19 @@ export const DEVICE_PROFILES = Object.freeze([
     "acceptsLegacyDescriptor": true
   }),
   Object.freeze({
+    "key": "guition_jc1060p470c_v3",
+    "buildProfile": "guition_jc1060p470c_v3",
+    "label": "Guition JC1060P470C V3 (ESP32-P4 v3.1 or newer, experimental)",
+    "chipFamily": "ESP32-P4",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The rear label identifies a Guition JC1060P470C V3 and esptool reports ESP32-P4 revision v3.1 or newer. Revision v3.0 is unsupported by the pinned toolchain.",
+    "siliconVariant": "post_v3",
+    "minimumRevision": 301,
+    "maximumRevision": 399,
+    "acceptsLegacyDescriptor": false
+  }),
+  Object.freeze({
     "key": "guition_jc4880p443_portrait",
     "buildProfile": "guition_jc4880p443_portrait",
     "label": "Guition JC4880P443C_I_W (ESP32-P4 before v3.0)",
@@ -318,5 +331,45 @@ export const DEVICE_PROFILES = Object.freeze([
     "flashSize": 16777216,
     "status": "validation-pending",
     "hardwareCheck": "The board is a GS-T3E (Tuya T3E) 4-inch 480x480 wall panel with an ESP32-S3-WROOM-1 module and PCB revision v2.3. The discontinued v1.23 board and the Zigbee-only T3E Pro use different hardware."
+  }),
+  Object.freeze({
+    "key": "golden_security_gs_t3e_v24",
+    "buildProfile": "golden_security_gs_t3e_v24",
+    "label": "Golden Security GS-T3E v2.4 (PCB v2.4)",
+    "chipFamily": "ESP32-S3",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The board is a GS-T3E (Tuya T3E) 4-inch 480x480 wall panel with an ESP32-S3-WROOM-1 module and PCB revision v2.4 (ZIGBEE_4CP_WNB_V2.4, no USB socket; flash it through the UART header J1). PCB v2.3 has its own firmware."
+  }),
+  Object.freeze({
+    "key": "elecrow_crowpanel_10_1",
+    "buildProfile": "elecrow_crowpanel_10_1",
+    "label": "Elecrow CrowPanel Advanced 10.1 (V1.2)",
+    "chipFamily": "ESP32-P4",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The device is an Elecrow CrowPanel Advanced 10.1-inch ESP32-P4 HMI display (1024x600, model DHE04310D) with an ESP32-P4 below revision v3.0 and board version V1.2.",
+    "siliconVariant": "pre_v3",
+    "minimumRevision": 1,
+    "maximumRevision": 199,
+    "acceptsLegacyDescriptor": true
+  }),
+  Object.freeze({
+    "key": "btt_panda_touch",
+    "buildProfile": "btt_panda_touch",
+    "label": "BIGTREETECH Panda Touch (5 inch)",
+    "chipFamily": "ESP32-S3",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The board is a BIGTREETECH Panda Touch with a 5 inch 800x480 RGB display and a GT900 touch controller."
+  }),
+  Object.freeze({
+    "key": "panlee_zx3d95ce01s",
+    "buildProfile": "panlee_zx3d95ce01s",
+    "label": "Panlee ZX3D95CE01S (V12)",
+    "chipFamily": "ESP32-S3",
+    "flashSize": 16777216,
+    "status": "validation-pending",
+    "hardwareCheck": "The board is a Smart Panlee ZX3D95CE01S 86-box wall panel, revision V12 (3.95-inch 480x480, WT32-S3-WROVER-N16R8, GC9503V panel, FT6336 touch). The UR and AR variants of the family use other pins and are not supported by this image."
   }),
 ]);

@@ -12,7 +12,8 @@
 // WiFi/MQTT configuration manager.
 // Stores and loads the connection data in flash (Preferences).
 
-#define CONFIG_WIFI_SSID_MAX     32
+// An SSID is up to 32 bytes; the buffer also holds the terminator.
+#define CONFIG_WIFI_SSID_MAX     33
 #define CONFIG_WIFI_PASS_MAX     64
 #define CONFIG_IP_ADDR_MAX       16
 #define CONFIG_MQTT_HOST_MAX     64
@@ -115,6 +116,11 @@ struct DeviceConfig {
   // (without it the dots only show the page: no press, no overview).
   bool head_clock = true;
   bool head_overview = true;
+  // The head's pile of what goes on (head_stack.h): messages and voice
+  // timers; and the orange dot while the microphone records.
+  bool head_messages = true;
+  bool head_timers = true;
+  bool head_mic_dot = true;
   // Home's own title and icon in its head (the head bar tab, user
   // 2026-10-13); empty = "Home" in the panel's language and the house.
   char head_title[32];
@@ -204,6 +210,9 @@ public:
   // its bit of settings_parked, set before the tiles load.
   void applySettingsParking(uint8_t layout);
   bool saveHeadOverview(bool enabled);
+  bool saveHeadMessages(bool enabled);
+  bool saveHeadTimers(bool enabled);
+  bool saveHeadMicDot(bool enabled);
   // Home's own head title and icon (empty = automatic), stored at once.
   bool saveHomeHead(const String& title, const String& icon);
   bool saveRadarSource(const String& url);

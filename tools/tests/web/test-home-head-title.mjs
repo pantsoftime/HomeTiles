@@ -19,7 +19,7 @@ const read = file => readRepoFile(file).replace(/\r\n?/g, '\n');
 // ---- Stored in the config (NVS head_title / head_icon) ----
 const configH = read('src/core/config/config_manager.h');
 const config = read('src/core/config/config_manager.cpp');
-assert.match(configH, /bool head_overview = true;\n[\s\S]{0,200}char head_title\[32\];\n  char head_icon\[32\];/);
+assert.match(configH, /bool head_overview = true;\n[\s\S]{0,500}char head_title\[32\];\n  char head_icon\[32\];/);
 assert.match(configH, /bool saveHomeHead\(const String& title, const String& icon\);/);
 assert.match(config, /strcmp\(a\.head_title, b\.head_title\) == 0 &&\s*strcmp\(a\.head_icon, b\.head_icon\) == 0 &&/);
 assert.match(config, /config\.head_title\[0\] = '\\0';\s*config\.head_icon\[0\] = '\\0';\s*if \(prefs\.isKey\("head_title"\)\) prefs\.getString\("head_title", config\.head_title, sizeof\(config\.head_title\)\);\s*if \(prefs\.isKey\("head_icon"\)\) prefs\.getString\("head_icon", config\.head_icon, sizeof\(config\.head_icon\)\);/,
@@ -73,8 +73,8 @@ assert.doesNotMatch(handler, /tiles_request_reload_all|tiles_invalidate_folder/,
 const bar = read('src/ui/tabs/tiles/home_bar.cpp');
 assert.match(bar, /const char\* home_title\(const char\* fallback\) \{\s*const char\* own = configManager\.getConfig\(\)\.head_title;\s*return own\[0\] \? own : fallback;\s*\}/);
 assert.match(bar, /const char\* home_icon\(\) \{\s*const char\* own = configManager\.getConfig\(\)\.head_icon;\s*return own\[0\] \? own : "home";\s*\}/);
-assert.match(bar, /const char\* icon_name = home \? home_icon\(\) : \(folder && folder->icon_name\[0\] \? folder->icon_name : "folder"\);/);
-assert.match(bar, /const char\* title_text = home \? home_title\(tr\.home\) : \(folder && folder->name\[0\] \? folder->name : tr\.home\);/,
+assert.match(bar, /static const char\* nav_icon\(uint16_t folder_id\) \{\s*if \(folder_id == 0\) return home_icon\(\);\s*const FolderEntry\* folder = tileConfig\.getFolder\(folder_id\);\s*return folder && folder->icon_name\[0\] \? folder->icon_name : "folder";/);
+assert.match(bar, /if \(folder_id == 0\) return home_title\(tr\.home\);\s*const FolderEntry\* folder = tileConfig\.getFolder\(folder_id\);\s*return folder && folder->name\[0\] \? folder->name : tr\.home;/,
   'Only Home: a page keeps its folder\'s name');
 assert.match(read('src/ui/tabs/tiles/page_preview.cpp'), /lv_label_set_text\(name, i == 0 \? home_bar::home_title\(tr\.home\) :/);
 

@@ -29,7 +29,7 @@ const fn = name => {
 // area after all), the card marks its own area, the switch goes back on.
 const open = fn('open');
 assert.ok(open.indexOf('lv_display_enable_invalidation(display, false);') < open.indexOf('g_state.catcher = plain(lv_layer_top());'));
-const placed = open.indexOf('lv_obj_update_layout(g_state.catcher);\n  if (display) lv_display_enable_invalidation(display, true);\n  lv_obj_invalidate(card);');
+const placed = open.indexOf('lv_obj_update_layout(g_state.catcher);\n  if (display) lv_display_enable_invalidation(display, true);\n  // Marked in pieces, the tiles under it left out (card_cover.h).\n  card_cover::shown(card);');
 assert.ok(placed > open.lastIndexOf('lv_label_set_text(name,'), 'placed while nothing is marked, then the card marks its area');
 const close = fn('close');
 assert.match(close, /if \(g_state\.card\) lv_obj_invalidate\(g_state\.card\);\s*lv_display_t\* display = lv_obj_get_display\(g_state\.catcher\);\s*if \(display\) lv_display_enable_invalidation\(display, false\);\s*lv_obj_delete\(g_state\.catcher\);\s*if \(display\) lv_display_enable_invalidation\(display, true\);/);
@@ -83,6 +83,7 @@ inline const Shown& shown() { static const Shown s{6}; return s; }
 inline int shown_rows() { return 4; }
 }`,
   'src/tiles/config/tile_config.h': `#pragma once
+inline unsigned int tileDefaultBgColor() { return 0x1A1A1A; }
 #include <cstdint>
 #define TILES_PER_GRID 64
 struct FolderEntry { char name[32]; };
@@ -128,6 +129,12 @@ inline void apply_popup_border(lv_obj_t* obj, lv_color_t color, lv_opa_t opa) {
   lv_obj_set_style_outline_opa(obj, opa, 0);
 }
 inline lv_color_t frame_line_for(uint32_t) { return lv_color_hex(0xD0D0D0); }
+// The tiles' frame line, here a plain 1 px outline like the popups' was.
+inline void apply_global_tile_border(lv_obj_t* obj) {
+  lv_obj_set_style_outline_width(obj, 1, 0);
+  lv_obj_set_style_outline_color(obj, lv_color_hex(0xF2F2F2), 0);
+  lv_obj_set_style_outline_opa(obj, 30, 0);
+}
 }`,
   'src/ui/shared/tone_color.h': `#pragma once
 #include <cstdint>
@@ -146,8 +153,14 @@ inline bool theme_light() { return false; }
 #include <lvgl.h>
 #include <cstdint>
 namespace home_bar {
-struct Geometry { int center_y; int disc; };
-inline Geometry geometry() { return {64, 72}; }
+struct Geometry { int center_y; int disc; int disc_x; };
+inline Geometry geometry() { return {64, 72, 28}; }
+inline uint32_t head_card() { return 0x1A1A1A; }
+inline void apply_head_card_frame(lv_obj_t* obj) {
+  lv_obj_set_style_outline_width(obj, 1, 0);
+  lv_obj_set_style_outline_color(obj, lv_color_hex(0xF2F2F2), 0);
+  lv_obj_set_style_outline_opa(obj, 51, 0);
+}
 struct DotSizes { int dot; };
 inline DotSizes dot_sizes() { return {12}; }
 inline int dots_width(int count) { return count * 24; }
@@ -161,7 +174,14 @@ inline lv_obj_t* create_dots(lv_obj_t* parent, int count, int, int x, int y) {
   lv_obj_set_style_radius(dots, 6, 0);
   return dots;
 }
-inline int step_zone_width() { return 144; }
+struct NavPlaces { int frame; int gap; int dots_y; };
+inline NavPlaces nav_places() { return {12, 8, 76}; }
+struct Nav { lv_obj_t* icon; lv_obj_t* title; lv_obj_t* dots; int right; };
+inline Nav create_nav(lv_obj_t* parent, uint16_t, int, int ox, int oy) {
+  return {nullptr, nullptr, create_dots(parent, 3, 0, 116 - ox, 76 - oy), 200};
+}
+inline void set_nav_page(const Nav&, uint16_t) {}
+inline void set_nav_base(const Nav&, uint32_t) {}
 inline uint32_t dot_color(bool) { return 0x5A5A5A; }
 inline void glide(lv_obj_t*, int, int, uint32_t) {}
 inline const char* home_title(const char* title) { return title; }
@@ -284,7 +304,8 @@ const source = path.join(out, 'test.cpp');
 fs.writeFileSync(source, cpp);
 const binary = path.join(out, process.platform === 'win32' ? 'test.exe' : 'test');
 let result = spawnSync(host.cxx, ['-I', stub, ...host.flags, '-std=c++17', '-O1', '-w', source,
-  path.join(root, 'src/ui/tabs/tiles/page_preview.cpp'), host.archive, '-o', binary], {encoding: 'utf8'});
+  path.join(root, 'src/ui/tabs/tiles/page_preview.cpp'),
+  path.join(root, 'src/ui/shared/card_cover.cpp'), host.archive, '-o', binary], {encoding: 'utf8'});
 assert.equal(result.status, 0, result.stdout + result.stderr);
 result = spawnSync(binary, [], {encoding: 'utf8'});
 assert.equal(result.status, 0, result.stdout + result.stderr);
