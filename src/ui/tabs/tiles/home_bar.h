@@ -140,6 +140,14 @@ constexpr uint32_t kCameraRed = 0xC62828;
 constexpr uint32_t kCameraDot = 0x22C55E;
 constexpr uint32_t kMicDot = 0xF59E0B;
 
+// FORK: while the microphone feeds Assist (from the wake word to the end of
+// the capture), the head's right side, the dots and the time, stands in an
+// oval in the microphone's orange: upstream's dot is on whenever the
+// microphone is open and does not change when the wake word was heard (user
+// 2026-12-12: "the dot plus the clock area get encircled in a larger oval of
+// another color"). listening_dot_fork.h switches it. LVGL task only.
+void set_listening(bool listening);
+
 // A screen row inside the head (the head bar layouts only): a swipe down
 // from there pulls the pages' overview or the status card open
 // (ui_manager.cpp).

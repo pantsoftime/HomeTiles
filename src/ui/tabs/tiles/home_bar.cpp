@@ -61,6 +61,37 @@ void refresh_time(bool force) {
 
 void time_tick(lv_timer_t*) { refresh_time(false); }
 
+// FORK: the heads' right sides (build()'s status field) and whether they
+// show the listening oval (set_listening()). A head is deleted with its grid.
+constexpr size_t kMaxListenOvals = 16;
+lv_obj_t* g_listen_ovals[kMaxListenOvals] = {};
+bool g_listening = false;
+constexpr lv_state_t kListeningState = LV_STATE_USER_2;
+
+void forget_listen_oval(lv_event_t* event) {
+  lv_obj_t* oval = static_cast<lv_obj_t*>(lv_event_get_target(event));
+  for (lv_obj_t*& slot : g_listen_ovals) {
+    if (slot == oval) slot = nullptr;
+  }
+}
+
+// The oval's look while listening: a light fill and a line in the
+// microphone dot's orange; the dot and the time stay as they are.
+void remember_listen_oval(lv_obj_t* oval) {
+  lv_obj_set_style_bg_color(oval, lv_color_hex(kMicDot), kListeningState);
+  lv_obj_set_style_bg_opa(oval, LV_OPA_30, kListeningState);
+  lv_obj_set_style_border_color(oval, lv_color_hex(kMicDot), kListeningState);
+  lv_obj_set_style_border_opa(oval, LV_OPA_COVER, kListeningState);
+  lv_obj_set_style_border_width(oval, popup_layout::scale(3), kListeningState);
+  if (g_listening) lv_obj_add_state(oval, kListeningState);
+  for (lv_obj_t*& slot : g_listen_ovals) {
+    if (slot) continue;
+    slot = oval;
+    lv_obj_add_event_cb(oval, forget_listen_oval, LV_EVENT_DELETE, nullptr);
+    return;
+  }
+}
+
 void forget_time_label(lv_event_t* event) {
   lv_obj_t* label = static_cast<lv_obj_t*>(lv_event_get_target(event));
   for (lv_obj_t*& slot : g_time_labels) {
@@ -480,6 +511,7 @@ void build(lv_obj_t* grid, uint16_t folder_id) {
     lv_obj_move_background(status);
     lv_obj_add_flag(status, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(status, on_status, LV_EVENT_CLICKED, nullptr);
+    remember_listen_oval(status);  // FORK
   }
 
   int title_end = g.title_x + g.title_w_alone;
@@ -545,6 +577,17 @@ void set_nav_base(const Nav& nav, uint32_t base) {
   const settings_style::Tone tone = settings_style::tone(base, settings_style::kGearColor);
   lv_obj_set_style_bg_color(lv_obj_get_parent(nav.icon), lv_color_hex(tone.disc), 0);
   lv_obj_set_style_text_color(nav.icon, lv_color_hex(tone.icon), 0);
+}
+
+// FORK
+void set_listening(bool listening) {
+  if (listening == g_listening) return;
+  g_listening = listening;
+  for (lv_obj_t* oval : g_listen_ovals) {
+    if (!oval) continue;
+    if (listening) lv_obj_add_state(oval, kListeningState);
+    else lv_obj_remove_state(oval, kListeningState);
+  }
 }
 
 int time_x() { return geometry().time_x_alone; }

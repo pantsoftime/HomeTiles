@@ -11,6 +11,10 @@
 // read each time it appears: centred halfway between the screen corner and
 // the nearest point of the tile's corner arc, its radius a bit over half the
 // free distance, so it never touches the tile or the screen edge.
+// In the head bar layouts the head shows it instead: its right side, the
+// dots and the time, stands in an orange oval (home_bar::set_listening(),
+// user 2026-12-12); the corner dot comes only where the head is not seen (a
+// popup, the screensaver, Settings, the sleeping display's black cover).
 // Polls like camera_indicator.h. Header-only; ui_manager.cpp starts it.
 // On a sleeping display (backlight off, LVGL stopped) the capture wakes the
 // display behind a black cover with only the dot and puts it back to sleep
@@ -21,11 +25,16 @@
 #include "src/audio/speaker.h"
 #include "src/core/display/display_manager.h"
 #include "src/core/power/power_manager.h"
+#include "src/tiles/config/grid_layout.h"
 #include "src/tiles/config/tile_config.h"
 #include "src/tiles/runtime/tile_renderer_fonts.h"
 #include "src/ui/shared/ui_surface_style.h"
 #include "src/ui/shared/listening_dot_place_fork.h"
 #include "src/ui/shared/listening_wake_fork.h"
+#include "src/ui/popups/popup_shell.h"
+#include "src/ui/screensaver/image_screensaver.h"
+#include "src/ui/tabs/tiles/home_bar.h"
+#include "src/ui/ui_manager.h"
 
 namespace listening_dot {
 namespace detail {
@@ -62,11 +71,26 @@ inline void show(bool shown) {
   lv_obj_remove_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-inline void poll(lv_timer_t*) { show(speaker::assistCapturing()); }
-
 inline lv_obj_t*& cover() {
   static lv_obj_t* instance = nullptr;
   return instance;
+}
+
+// The head with its oval is on the screen: a head bar layout's tile grid
+// without a popup, the screensaver or the sleeping display's cover over it
+// (camera_indicator.h's rule for its pill; Settings is tab 3 there).
+inline bool headSeen() {
+  if (!grid_layout::head_bar()) return false;
+  const lv_obj_t* covered = cover();
+  if (covered && !lv_obj_has_flag(covered, LV_OBJ_FLAG_HIDDEN)) return false;
+  const uint8_t tab = uiManager.activeTab();
+  return tab != UINT8_MAX && tab != 3 && !popup_shell_active() && !image_screensaver_covers_ui();
+}
+
+inline void poll(lv_timer_t*) {
+  const bool capturing = speaker::assistCapturing();
+  home_bar::set_listening(capturing);
+  show(capturing && !headSeen());
 }
 
 // Black over everything while the display is awake only for the dot. It lies

@@ -20,7 +20,20 @@ const read = rel => fs.readFileSync(path.join(root, rel), 'utf8').replace(/\r\n/
 
 // --- Wiring --------------------------------------------------------------
 const dot = read('src/ui/shared/listening_dot_fork.h');
-assert.match(dot, /inline void poll\(lv_timer_t\*\) \{ show\(speaker::assistCapturing\(\)\); \}/);
+assert.match(dot,
+  /inline void poll\(lv_timer_t\*\) \{\s*const bool capturing = speaker::assistCapturing\(\);\s*home_bar::set_listening\(capturing\);\s*show\(capturing && !headSeen\(\)\);\s*\}/);
+// Head bar layouts (user 2026-12-12): the head's right side, upstream's
+// microphone dot and the time, stands in an orange oval while the capture
+// runs; the corner dot only where the head is not seen.
+assert.match(dot, /inline bool headSeen\(\) \{\s*if \(!grid_layout::head_bar\(\)\) return false;/);
+assert.match(dot, /return tab != UINT8_MAX && tab != 3 && !popup_shell_active\(\) && !image_screensaver_covers_ui\(\);/);
+assert.match(read('src/ui/shared/camera_indicator.h'), /constexpr uint8_t kSettingsTab = 3;/, 'Settings is tab 3');
+const homeBar = read('src/ui/tabs/tiles/home_bar.cpp');
+assert.match(homeBar, /lv_obj_add_event_cb\(status, on_status, LV_EVENT_CLICKED, nullptr\);\s*remember_listen_oval\(status\);/);
+assert.match(homeBar, /lv_obj_set_style_border_color\(oval, lv_color_hex\(kMicDot\), kListeningState\);/);
+assert.match(homeBar, /if \(g_listening\) lv_obj_add_state\(oval, kListeningState\);/, 'a head built during a capture shows it');
+assert.match(homeBar, /void set_listening\(bool listening\) \{\s*if \(listening == g_listening\) return;/);
+assert.match(read('src/ui/tabs/tiles/home_bar.h'), /void set_listening\(bool listening\);/);
 assert.match(dot, /obj = lv_obj_create\(lv_layer_sys\(\)\);/, 'above popups and the screensaver');
 assert.match(dot, /listening_dot_place::place\(GRID_PAD_LEFT, GRID_PAD_TOP,\s*ui_surface_style::radius\(tile_layout::scale_480\(22\)\)\)/,
   'the shown margin and the tile radius camera_indicator.h uses');
