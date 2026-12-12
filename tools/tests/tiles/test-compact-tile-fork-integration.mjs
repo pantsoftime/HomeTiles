@@ -132,6 +132,12 @@ const climate = read('src/types/climate/renderer.cpp');
 const reserve = between(climate, 'const lv_coord_t caption_reserve =', ';');
 assert.match(reserve, /tile\.span_w == 1 && tile\.span_h == 1/,
   'the climate caption reserve must read the tile spans; the span_w/span_h locals no longer exist');
+// The captioned value is centred 14 below the card's centre in every cell
+// height, like the Sensor tile's (user 2026-12-12: on the head bar layout's
+// taller cells the value sat on the caption).
+assert.match(climate,
+  /if \(caption_reserve\) \{[\s\S]*?const lv_coord_t value_center =\s*\(tile_h - 2 \* climate_layout::kCardPaddingVertical\) \/ 2 \+ tile_layout::scale\(14\);\s*grid_bottom = std::min<lv_coord_t>\(grid_bottom, 2 \* value_center - grid_top\);/);
+assert.match(climate, /lv_obj_align\(caption, LV_ALIGN_CENTER, 0, tile_layout::scale\(48\)\);/);
 
 // Weather: value_row_y moved into the forecast-only branch, and the
 // no-forecast value row is now centred in the real card. The humidity lift must

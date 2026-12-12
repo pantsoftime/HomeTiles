@@ -698,9 +698,19 @@ void layout_climate_slots(
       (tile.key_macro.length() > 0 && tile.span_w == 1 && tile.span_h == 1)
           ? climate_layout::kCaptionReserve
           : 0;
-  const lv_coord_t grid_bottom =
+  lv_coord_t grid_bottom =
       tile_h - climate_layout::kCardPaddingVertical -
       climate_layout::kOuterInset - caption_reserve;
+  if (caption_reserve) {
+    // FORK: the fixed reserve fitted the classic cell only. In a taller cell
+    // (head bar layouts) the box grew downwards and the value sank onto the
+    // caption, which sits a fixed 48 below the card's centre (user 2026-12-12,
+    // AC tile on the Tab5's 5 x 3 grid). The box is centred where the Sensor
+    // tile centres a captioned value: 14 below the card's centre.
+    const lv_coord_t value_center =
+        (tile_h - 2 * climate_layout::kCardPaddingVertical) / 2 + tile_layout::scale(14);
+    grid_bottom = std::min<lv_coord_t>(grid_bottom, 2 * value_center - grid_top);
+  }
   const lv_coord_t grid_h =
       std::max<lv_coord_t>(1, grid_bottom - grid_top);
 
