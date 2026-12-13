@@ -100,9 +100,11 @@ bool popupSupported(const Tile& tile) {
     case TILE_CLIMATE: case TILE_COVER:
     case TILE_CALENDAR:
     case TILE_LOCK: case TILE_ALARM: case TILE_FAN: case TILE_VACUUM: return true;
-    // A Camera tile can show an image entity's picture (types/camera/
-    // picture.h), which has no popup yet.
-    case TILE_CAMERA: return !tile.sensor_entity.startsWith("image.");
+    // FORK: a Camera tile showing an image entity's picture (types/camera/
+    // picture.h) has its popup and full screen too: the Bridge plays it like
+    // a still camera, and the tile opens it. Upstream's "no popup yet" here
+    // made service() close that popup again within 100 ms.
+    case TILE_CAMERA: return true;
     default: return false;
   }
 }

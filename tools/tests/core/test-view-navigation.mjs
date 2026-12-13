@@ -225,9 +225,10 @@ int main(){
   assert(boundedLabel("A\xc3\xbcZ", 3, true) == "\xc3\xbcZ");
   // Select options use line breaks as separators; visual title wrapping must
   // never leak into the navigation catalog consumed by the Bridge.
-  // A Camera tile showing an image entity's picture has no popup yet (#50).
+  // FORK: a Camera tile showing an image entity's picture keeps its popup
+  // (upstream: none yet, #50, which closed the popup the tile had opened).
   Tile picture; picture.type=TILE_CAMERA; picture.sensor_entity="image.vacuum_map";
-  assert(!popupSupported(picture));
+  assert(popupSupported(picture));
   picture.sensor_entity="camera.door";
   assert(popupSupported(picture));
   // A Sensor tile set to open no popup (#158) is no popup target.
