@@ -109,10 +109,8 @@ struct MicLevels {
 };
 MicLevels micLevels();
 
-// FORK: true while the microphone feeds Assist: from a wake word detection
-// (audio buffered for the handoff) to the end of the capture session. The
-// listening dot (listening_dot_fork.h) polls it. Any task.
-bool assistCapturing();
+// FORK: the listening dot (listening_dot_fork.h) polls assistCapturing(),
+// which upstream has had under the same name since v0.9.11 (below).
 
 // The Audio page's highest volume (#182): how loud the loudest setting plays,
 // in percent of the codec's scale. The board's own limit (speaker_board.h

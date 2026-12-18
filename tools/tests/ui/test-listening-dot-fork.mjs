@@ -38,7 +38,10 @@ assert.match(dot, /obj = lv_obj_create\(lv_layer_sys\(\)\);/, 'above popups and 
 assert.match(dot, /listening_dot_place::place\(GRID_PAD_LEFT, GRID_PAD_TOP,\s*ui_surface_style::radius\(tile_layout::scale_480\(22\)\)\)/,
   'the shown margin and the tile radius camera_indicator.h uses');
 const speaker = read('src/audio/speaker.cpp');
-assert.match(speaker, /bool assistCapturing\(\) \{\s*return static_cast<assist::PublicState>\(g_assist_state\.load\(\)\) != assist::PublicState::Idle;/);
+// Upstream's own since v0.9.11 (the Assist card's): Listening or Wake, which
+// is every state but Idle. One definition only.
+assert.match(speaker, /bool assistCapturing\(\) \{\s*if \(!kSupported\) return false;\s*const uint8_t state = g_assist_state\.load\(\);\s*return state == static_cast<uint8_t>\(assist::PublicState::Listening\) \|\|\s*state == static_cast<uint8_t>\(assist::PublicState::Wake\);/);
+assert.equal(speaker.match(/^bool assistCapturing\(\) \{/gm).length, 1);
 const manager = read('src/ui/ui_manager.cpp');
 assert.match(manager, /listening_dot::init\(\);\s*\/\/[^\n]*\n\s*camera_indicator::init\(\);/,
   'started with the UI, before camera_indicator (pinned last by upstream)');
