@@ -16,9 +16,14 @@ Lights, climate, sensors, energy, weather, cameras and more on a 4 to 10.1 inch 
 <a href="LICENSE"><img src="docs/images/readme-nav-license.png" alt="MIT License" height="42"></a>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-v0910-dark.png">
-  <img src="docs/images/readme-hero-v0910-light.png" alt="HomeTiles Home page with sensor graphs, the power flow, the weather and the media player on a 10.1 inch display, and in the light theme on a display mounted upright. New in v0.9.10: notifications and voice timers." width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hero-v0910-panels-dark.png">
+  <img src="docs/images/readme-hero-v0910-panels-light.png" alt="HomeTiles on a 10.1 inch display with a running timer and a message on the Status card, and on a 4 inch display with the page overview, to scale." width="100%">
 </picture>
+
+<h3>New in v0.9.10<br>New head bar, notifications and timers.</h3>
+
+<p>Much faster on ESP32-S3 · Timer tile · Media on/off and volume<br>
+Camera button · Screensaver from Home Assistant · Five new boards</p>
 
 </div>
 
@@ -57,6 +62,14 @@ Build the dashboard in the browser; the Web Admin preview matches the display.
 Home · Voice timers on the Status card
 </p>
 
+<p align="center">
+<img src="docs/images/v0910-4b-home.png" alt="Home on a 4-inch display: clock, sensors with graphs and the weather" width="16%">
+<img src="docs/images/v0910-4b-status.png" alt="The Status card on a 4-inch display" width="16%"><br>
+The same on a 4-inch display (Waveshare ESP32-P4 4B), to scale
+</p>
+
+- **[Head bar and Status card](https://galusperes.github.io/device-ui/#notifications-and-timers), completely reworked:** messages and timers as pills in the head, live marks for the microphone and the camera, and the Status card with brightness, volume, messages, timers, the theme and the way to Settings.
+- **Much faster on ESP32-S3:** touch, page turns and popups respond far more smoothly than in v0.9.9.
 - **[Notifications](https://galusperes.github.io/device-ui/#notifications-and-timers):** messages and timers in the head bar and on the Status card, from Home Assistant's notifications, from automations, and from the panel's own [rules](https://galusperes.github.io/web-admin/#notifications) with sound, icon and a view to open.
 - **[Voice timers](https://galusperes.github.io/tiles/#timer):** "Set a timer for 10 minutes" on displays with speaker and microphone, and a Timer tile that starts its own.
 - **[Media players](https://galusperes.github.io/tiles/#media):** on/off and Stop in the popup's menu, an easier volume bar, and volume and more buttons on the tile.

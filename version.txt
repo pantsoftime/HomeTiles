@@ -30,4 +30,5 @@
 // v0.9.102 = .101 plus: a captioned Climate value keeps its distance to the caption in taller cells.
 // v0.9.103 = .102 plus: in the head bar layouts a capture puts the head's dots and time in an orange oval; the corner dot only where the head is not seen.
 // v0.9.104 = .103 plus: a Camera tile showing an image entity keeps the popup / full screen its tap opens.
-#define FW_VERSION "v0.9.104"
+// v0.9.111 = upstream v0.9.11 + the patch digit ({0,9,111}).
+#define FW_VERSION "v0.9.111"

@@ -90,6 +90,8 @@ public:
   void handleLocalCamera();
   void handleNotifications();
   void handleNotificationAction();
+  void handleAudio();
+  void handleAudioTest();
   void handleGetScreensaverWallpaper();
   void handleGetSdImages();
   void handleCreateScreenshot();
